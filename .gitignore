@@ -1,6 +1,7 @@
 # Dependencies and build output
 node_modules/
 .npm-cache/
+.cache/
 .pip-cache/
 .tmp/
 data/
@@ -35,6 +36,11 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 
-# Tauri output when the native shell is added
-src-tauri/target/
-src-tauri/gen/
+# Tauri, Python sidecar and native installer output
+**/src-tauri/target/
+**/src-tauri/gen/
+apps/shell/src-tauri/binaries/*.exe
+apps/shell/.build-site/
+apps/shell/.build-venv/
+apps/shell/src-tauri/*.msi
+apps/shell/src-tauri/*.exe

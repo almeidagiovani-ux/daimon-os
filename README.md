@@ -1,70 +1,83 @@
 # Daimon OS
 
-O Daimon OS é um projeto open source para um sistema operacional agent-first. A visão é oferecer um ambiente Linux mínimo e imutável no qual a interface do assistente seja o espaço de trabalho principal, com ferramentas, habilidades e agentes governados por permissões.
+Daimon OS é um projeto open source para um sistema operacional agent-first. A visão é oferecer um ambiente Linux mínimo e imutável cuja interface principal fica fora do Chromium. Nesta etapa, a shell React recebe uma casca Tauri 2 para Windows e continua conectada a um orquestrador Python local.
 
 ## Estado atual
 
-A shell React chama um orquestrador Python local para saúde, triagem, estimativas e planejamento. Os adaptadores Jev/TypeSafe e OpenRouter estão implementados. Sem as chaves locais, os dois fluxos respondem em modo simulado e a interface identifica essa condição. Objetivos, triagens, planos, limites de orçamento, aprovações, memórias e eventos de auditoria são persistidos em SQLite local. A memória não é incluída automaticamente em solicitações aos provedores. O plano é apresentado para revisão. Nenhuma ferramenta externa é executada.
+A interface conversa com o orquestrador local para saúde, triagem, estimativas, planejamento, orçamento, aprovações, memórias e eventos de auditoria. Jev/TypeSafe e OpenRouter podem ser configurados pelo usuário. Sem credenciais, os fluxos usam fallback simulado. Memórias não são anexadas automaticamente aos pedidos aos provedores, e nenhum plano executa ferramentas externas.
 
-Não há agente executor, MCP, A2A, Tauri ou imagem Linux. O orçamento local limita estimativas e reservas em USD por objetivo e por dia UTC. Custos devolvidos pelo provedor em unidades próprias são mostrados separadamente, sem conversão presumida para dólares.
+A configuração Tauri e o ciclo do sidecar Python estão implementados. O sidecar é iniciado pelo app quando não há um orquestrador saudável na porta local 8000. Ao fechar, o app encerra somente o processo filho que iniciou. O build nativo ainda exige a toolchain Windows descrita abaixo.
 
-## Rodar a interface e o orquestrador
+## Pré-requisitos
 
-Requisitos de desenvolvimento: Node.js 20 ou superior, npm e Python 3.11 ou superior.
+- Node.js 20 ou superior e npm.
+- Python 3.11 ou superior com pip para empacotar o sidecar.
+- Rust estável para o alvo `x86_64-pc-windows-msvc`.
+- Microsoft C++ Build Tools com o workload Desktop development with C++.
+- Microsoft Edge WebView2 Runtime.
+- A primeira geração do sidecar baixa PyInstaller para a pasta ignorada do projeto. Os comandos do app apontam caches e artefatos de compilação para `E:\daimon-os`.
 
-Na raiz do repositório, instale as dependências do frontend:
-
-```powershell
-npm install
-```
-
-Prepare um ambiente virtual Python dentro do repositório. O serviço usa somente a biblioteca padrão, então não baixa dependências:
-
-```powershell
-python -m venv --without-pip services/orchestrator/.venv
-```
-
-No PowerShell, inicie shell e orquestrador em uma linha, mantendo o processo Python em segundo plano:
+Em Windows, `npm run app:dev` e `npm run app:build` usam `CARGO_HOME` e `RUSTUP_HOME` dentro de `.cache` no pendrive e acrescentam `CARGO_HOME\bin` ao PATH do processo. Instale Rustup com os mesmos caminhos antes de usar os comandos. Exemplo para o PowerShell:
 
 ```powershell
-Start-Process -WindowStyle Hidden -FilePath '.\services\orchestrator\.venv\Scripts\python.exe' -ArgumentList '.\services\orchestrator\server.py'; npm run dev
+New-Item -ItemType Directory -Force -Path 'E:\daimon-os\.tmp','E:\daimon-os\.cache' | Out-Null; $env:RUSTUP_HOME='E:\daimon-os\.cache\rustup'; $env:CARGO_HOME='E:\daimon-os\.cache\cargo'; Invoke-WebRequest -Uri 'https://win.rustup.rs/x86_64' -OutFile 'E:\daimon-os\.tmp\rustup-init.exe'; & 'E:\daimon-os\.tmp\rustup-init.exe' -y --default-host x86_64-pc-windows-msvc --default-toolchain stable; $env:PATH="$env:CARGO_HOME\bin;$env:PATH"; rustup show
 ```
 
-O comando inicia o orquestrador em `http://127.0.0.1:8000` e a shell em `http://127.0.0.1:5173`. A API aceita a origem local padrão. Para usar outra porta Vite, defina `ORCHESTRATOR_SHELL_ORIGINS` no processo do servidor com uma lista de origens separadas por vírgula. Para outro endereço da API, defina `VITE_ORCHESTRATOR_URL` antes de iniciar o Vite.
+O instalador do Microsoft C++ Build Tools é separado. Os comandos abaixo não instalam nem atualizam componentes automaticamente.
 
-O banco é criado em `data/daimon.sqlite3`. `DAIMON_DATA_DIR` aceita um caminho relativo à raiz ou absoluto dentro do repositório. Os arquivos SQLite e auxiliares WAL estão ignorados pelo Git. O banco local não é criptografado, então a proteção do dispositivo e do volume é importante.
+## Comandos de uma linha
 
-## Provedores e credenciais
+Na raiz do repositório, `npm install` prepara dependências da shell e do CLI Tauri.
 
-O arquivo `.env.example` lista as variáveis aceitas. Se decidir habilitar os provedores, copie-o para `.env` na raiz e preencha localmente `SYSTEM_ONE_API_KEY`, `SYSTEM_TWO_API_KEY` e `SYSTEM_TWO_MODEL`. O modelo TypeSafe padrão é `jev-latest`. As chaves permanecem no processo Python e nunca são enviadas à shell. `.env` está ignorado pelo Git. Não copie chaves para o código ou para o chat.
+```powershell
+npm run app:dev
+```
 
-Os valores de provedor suportados nesta implementação são `typesafe` em System One e `openrouter` em System Two. A chamada TypeSafe usa `https://api.typesafe.ai/v1/systemone`. OpenRouter usa a API de chat completions com o modelo indicado em `SYSTEM_TWO_MODEL`. O modo de cada resposta indica se a operação foi real ou simulada.
+Prepara o sidecar Python em `apps/shell/src-tauri/binaries`, inicia o Vite e abre a casca Tauri. O sidecar é empacotado em modo sem console. O PyInstaller one-file usa uma pasta temporária do sistema durante a execução e a remove ao sair. Essa extração temporária pode ocorrer no volume definido por `%TEMP%` ou `%TMP%` e não é uma instalação permanente.
 
-Os limites iniciais são US$ 0,50 por objetivo e US$ 2,00 por dia UTC. A shell permite editá-los e definir um limite específico para cada objetivo. Para estimar chamadas reais, configure `SYSTEM_TWO_INPUT_USD_PER_1K_TOKENS` e `SYSTEM_TWO_OUTPUT_USD_PER_1K_TOKENS` com a tarifa do modelo selecionado. A estimativa usa aproximadamente um token por quatro caracteres de prompt e reserva até 500 tokens de saída. Se a tarifa não estiver configurada, o custo fica como “não informado” e o portão solicita aprovação antes de chamar o System Two. O modo simulado estima US$ 0 porque nenhuma chamada é feita. Aprovações persistem no SQLite, expiram em 24 horas e liberam uma única geração de plano. Elas não executam ferramentas.
+```powershell
+npm run app:build
+```
 
-## Verificações
-
-Com o `.venv` criado, rode os testes mockados e as verificações da shell com um comando:
+Gera a shell web, o executável sidecar e os instaladores Windows disponíveis para a toolchain configurada. Os arquivos de saída ficam sob `apps/shell/src-tauri/target`.
 
 ```powershell
 npm run verify
 ```
 
-Os testes dos provedores usam funções mockadas e não acessam a rede. As verificações do frontend também podem ser executadas separadamente:
+Roda testes Python mockados, validação da configuração e dos ícones Tauri, typecheck, lint e build web. Não chama provedores externos.
+
+## Dados e credenciais
+
+No navegador e no servidor de desenvolvimento, o banco padrão é `data/daimon.sqlite3` e o arquivo `.env` fica na raiz do repositório. `DAIMON_DATA_DIR` pode apontar para outro diretório dentro do repositório.
+
+No `app:dev` Tauri, o banco e `.env` continuam em `data/` e na raiz do repositório, como no servidor de desenvolvimento atual. No app empacotado, o Rust resolve a pasta de dados do usuário com `app_data_dir` do Tauri. É possível definir um caminho absoluto alternativo pela variável de processo `DAIMON_DESKTOP_DATA_DIR`. O processo local usa o caminho selecionado para `daimon.sqlite3` e procura `.env` no mesmo diretório. O app não inclui nem cria o arquivo `.env`. Nenhum recurso de dados é listado no bundle. O diretório não é criptografado, então proteja o dispositivo e o volume que o contém.
+
+O cliente React não recebe chaves. Elas são lidas exclusivamente pelo processo Python local. Se forem configuradas, objetivos e triagens podem ser enviados ao serviço de provedor correspondente. Avalie a política de privacidade antes de enviar conteúdo sensível.
+
+## Interface web e orquestrador
+
+Requisitos para desenvolvimento web são Node.js 20 ou superior, npm e Python 3.11 ou superior. Instale as dependências com `npm install` e prepare o ambiente padrão do projeto:
 
 ```powershell
-npm run typecheck
-npm run lint
-npm run build
+python -m venv --without-pip services/orchestrator/.venv
 ```
+
+Para executar somente o serviço Python:
+
+```powershell
+services/orchestrator/.venv/Scripts/python.exe services/orchestrator/server.py
+```
+
+O servidor escuta em `http://127.0.0.1:8000`. No modo navegador, a shell Vite fica em `http://127.0.0.1:5173`. O modo desktop usa a origem Tauri e permite apenas a API local indicada na CSP.
 
 ## Estrutura
 
-- `apps/shell` contém a interface React, TypeScript e Tailwind, com estado Zustand e chamadas somente à API local.
-- `packages/protocol` define os contratos compartilhados entre shell e API.
-- `services/orchestrator` contém o serviço HTTP Python, os adaptadores Jev/TypeSafe e OpenRouter, e os testes mockados.
-- `data/daimon.sqlite3` é o armazenamento local, fora do controle de versão, para memórias, objetivos e linha do tempo.
-- `docs` contém as decisões de arquitetura e o roadmap.
+- `apps/shell` contém a interface React, a API de frontend e os scripts de build Tauri e sidecar.
+- `apps/shell/src-tauri` contém Rust, configurações, capacidade mínima e a marca usada nos ícones.
+- `packages/protocol` define os contratos compartilhados entre a shell e a API.
+- `services/orchestrator` contém o servidor Python, adaptadores, SQLite e testes mockados.
+- `docs` registra a arquitetura e o roadmap.
 
 ## Licença
 

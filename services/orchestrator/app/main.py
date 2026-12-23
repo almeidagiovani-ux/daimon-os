@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -45,9 +46,10 @@ def load_local_env(path: Path) -> None:
 
 
 def server_settings(project_root: Path = PROJECT_ROOT) -> Settings:
-    env_path = project_root / ".env"
+    configured_env_path = os.getenv("DAIMON_ENV_FILE", "").strip()
+    env_path = Path(configured_env_path).expanduser() if configured_env_path else project_root / ".env"
     load_local_env(env_path)
-    configured = Settings.from_env()
+    configured = Settings.from_env(project_root=project_root)
     if not env_path.is_file():
         # The real-provider test gate requires a project-local .env file.
         return replace(configured, system_one_api_key="", system_two_api_key="")
@@ -319,7 +321,8 @@ def serve() -> None:
     settings = server_settings()
     app = Orchestrator(settings)
     server = ThreadingHTTPServer(("127.0.0.1", settings.orchestrator_port), handler_for(app))
-    print(f"Daimon orchestrator listening at http://127.0.0.1:{settings.orchestrator_port}")
+    if sys.stdout is not None:
+        print(f"Daimon orchestrator listening at http://127.0.0.1:{settings.orchestrator_port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

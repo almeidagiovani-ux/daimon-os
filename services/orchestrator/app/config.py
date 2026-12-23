@@ -65,7 +65,8 @@ class Settings:
             data_dir = project_root / data_dir
         data_dir = data_dir.resolve()
         resolved_root = project_root.resolve()
-        if data_dir != resolved_root and resolved_root not in data_dir.parents:
+        allow_external_data_dir = os.getenv("DAIMON_ALLOW_EXTERNAL_DATA_DIR", "").strip() == "1"
+        if not allow_external_data_dir and data_dir != resolved_root and resolved_root not in data_dir.parents:
             raise ValueError("DAIMON_DATA_DIR precisa ficar dentro de E:\\daimon-os.")
         return cls(
             system_one_provider=os.getenv("SYSTEM_ONE_PROVIDER", "typesafe").strip().lower(),

@@ -23,10 +23,14 @@ As variáveis são lidas do `.env` na raiz do repositório e do ambiente do proc
 | `ORCHESTRATOR_PORT` | `8000` | Porta local do serviço |
 | `ORCHESTRATOR_SHELL_ORIGINS` | `http://127.0.0.1:5173,http://localhost:5173` | Origens locais permitidas pelo CORS |
 | `DAIMON_DATA_DIR` | `data` | Diretório local do banco, relativo à raiz ou absoluto dentro do repositório |
+| `DAIMON_ENV_FILE` | `.env` na raiz | Caminho explícito do arquivo local de variáveis |
+| `DAIMON_ALLOW_EXTERNAL_DATA_DIR` | vazio | Somente o launcher desktop define `1` para permitir dados fora do repositório |
 
 O banco padrão é `data/daimon.sqlite3`, ignorado pelo Git junto com arquivos WAL e SHM. SQLite não cifra o arquivo. A proteção do dispositivo e do volume é responsabilidade do ambiente local.
 
-O `.env.example` fica na raiz, sem chaves. O `.env` também fica na raiz e está ignorado pelo Git. Sem chave válida e configuração necessária, a resposta é marcada `simulated: true`, sem tentativa de acesso à rede.
+No app Tauri empacotado, `DAIMON_DATA_DIR` aponta para `app_data_dir` do Tauri ou para o caminho absoluto escolhido em `DAIMON_DESKTOP_DATA_DIR`. SQLite fica fora do repositório e do instalador. O modo `app:dev` mantém o banco em `data/` e `.env` na raiz. A exceção de caminho externo só é aceita quando `DAIMON_ALLOW_EXTERNAL_DATA_DIR=1` é definido pelo launcher desktop. O build usa PyInstaller apenas para gerar o sidecar, sem adicionar pacote de terceiros ao serviço Python.
+
+No modo navegador, `.env.example` e `.env` ficam na raiz, e `.env` está ignorado pelo Git. No modo desktop, o processo Tauri passa um caminho para `.env` dentro da pasta de dados do usuário. O app não cria esse arquivo. Sem chave válida e configuração necessária, a resposta é marcada `simulated: true`, sem tentativa de acesso à rede.
 
 ## Executar
 

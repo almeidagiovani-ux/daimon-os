@@ -2,7 +2,7 @@
   "name": "daimon-os",
   "version": "0.1.0",
   "private": true,
-  "description": "Fundação e protótipo da interface do Daimon OS",
+  "description": "Daimon OS desktop shell and local orchestrator",
   "workspaces": [
     "apps/*",
     "packages/*"
@@ -12,6 +12,11 @@
     "typecheck": "npm run typecheck --workspace @daimon/shell",
     "lint": "npm run lint --workspace @daimon/shell",
     "build": "npm run build --workspace @daimon/shell",
-    "verify": "services/orchestrator/.venv/Scripts/python.exe services/orchestrator/tests/test_api.py -q && npm run typecheck && npm run lint && npm run build"
+    "app:dev": "powershell -NoProfile -ExecutionPolicy Bypass -File apps/shell/scripts/tauri.ps1 dev",
+    "app:build": "powershell -NoProfile -ExecutionPolicy Bypass -File apps/shell/scripts/tauri.ps1 build",
+    "verify": "services/orchestrator/.venv/Scripts/python.exe apps/shell/scripts/generate-tauri-icons.py && services/orchestrator/.venv/Scripts/python.exe services/orchestrator/tests/test_api.py -q && node scripts/verify-tauri-config.mjs && npm run typecheck && npm run lint && npm run build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
   }
 }

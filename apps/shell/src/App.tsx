@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import {
   Activity,
   ArrowRight,
@@ -173,10 +174,33 @@ function App() {
   const submitObjective = useDaimonStore((state) => state.submitObjective)
   const [objective, setObjective] = useState('')
   const [activeNav, setActiveNav] = useState('overview')
+  const [desktopReady, setDesktopReady] = useState(() => !isTauri())
+  const [desktopStarting, setDesktopStarting] = useState(false)
+  const [desktopStartupError, setDesktopStartupError] = useState('')
+
+  const connectDesktopOrchestrator = useCallback(async () => {
+    setDesktopStarting(true)
+    setDesktopStartupError('')
+    try {
+      const status = await invoke<{ connected: boolean }>('ensure_orchestrator')
+      if (!status.connected) throw new Error('O orquestrador local não confirmou a conexão.')
+      setDesktopReady(true)
+      await refreshWorkspace()
+    } catch (error) {
+      setDesktopReady(false)
+      setDesktopStartupError(error instanceof Error ? error.message : 'Não foi possível iniciar o orquestrador local.')
+    } finally {
+      setDesktopStarting(false)
+    }
+  }, [refreshWorkspace])
 
   useEffect(() => {
+    if (isTauri()) {
+      void connectDesktopOrchestrator()
+      return
+    }
     void refreshWorkspace()
-  }, [refreshWorkspace])
+  }, [connectDesktopOrchestrator, refreshWorkspace])
 
   const pendingApprovals = approvals.filter((approval) => approval.status === 'pending').length
   const navItems: NavItem[] = [
@@ -206,13 +230,17 @@ function App() {
     : orchestratorHealth?.providers.system_one.configured
       ? `System One · ${orchestratorHealth.providers.system_one.provider}`
       : 'System One · simulado'
-  const orchestratorLabel = orchestratorHealth?.mode === 'real'
-    ? 'ORQUESTRADOR · CONECTADO'
-    : orchestratorHealth?.mode === 'partial'
-      ? 'ORQUESTRADOR · PARCIAL'
-      : orchestratorHealth?.mode === 'simulated'
-        ? 'ORQUESTRADOR · SIMULADO'
-        : 'ORQUESTRADOR · INDISPONÍVEL'
+  const orchestratorLabel = desktopStarting
+    ? 'ORQUESTRADOR · INICIANDO'
+    : desktopStartupError
+      ? 'ORQUESTRADOR · INDISPONÍVEL'
+      : orchestratorHealth?.mode === 'real'
+        ? 'ORQUESTRADOR · CONECTADO'
+        : orchestratorHealth?.mode === 'partial'
+          ? 'ORQUESTRADOR · PARCIAL'
+          : orchestratorHealth?.mode === 'simulated'
+            ? 'ORQUESTRADOR · SIMULADO'
+            : 'ORQUESTRADOR · INDISPONÍVEL'
 
   const demoPrompts = [
     'Organize as próximas etapas deste projeto',
@@ -315,11 +343,19 @@ function App() {
                 />
                 <div className="composer-footer">
                   <span><LockKeyhole size={13} /> A chave permanece no servidor local</span>
-                  <Button type="submit" disabled={!objective.trim() || isSubmitting}>
+                  <Button type="submit" disabled={!objective.trim() || isSubmitting || !desktopReady || desktopStarting}>
                     {isSubmitting ? 'Analisando…' : 'Analisar objetivo'} <ArrowRight size={15} />
                   </Button>
                 </div>
               </form>
+              {desktopStartupError && (
+                <div className="desktop-startup-error" role="alert">
+                  <span>{desktopStartupError}</span>
+                  <Button variant="outline" size="sm" disabled={desktopStarting} onClick={() => void connectDesktopOrchestrator()}>
+                    {desktopStarting ? 'Iniciando…' : 'Tentar novamente'}
+                  </Button>
+                </div>
+              )}
               {errorMessage && <div className="orchestrator-error" role="alert">{errorMessage}</div>}
               <div className="prompt-suggestions">
                 <span>EXPERIMENTE</span>

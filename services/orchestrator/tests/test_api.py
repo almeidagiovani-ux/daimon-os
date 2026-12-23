@@ -90,6 +90,40 @@ class OrchestratorTests(unittest.TestCase):
     def make_orchestrator(self, config: Settings | None = None, gateway: ProviderGateway | None = None) -> Orchestrator:
         return Orchestrator(config or settings(), gateway, store=self.store)
 
+    def test_external_data_dir_requires_explicit_desktop_opt_in(self) -> None:
+        external_dir = Path(self.temporary.name) / "user-data"
+        with patch.dict(os.environ, {"DAIMON_DATA_DIR": str(external_dir)}, clear=False):
+            os.environ.pop("DAIMON_ALLOW_EXTERNAL_DATA_DIR", None)
+            with self.assertRaisesRegex(ValueError, "dentro de E:\\\\daimon-os"):
+                Settings.from_env(project_root=Path(self.temporary.name) / "project")
+        with patch.dict(
+            os.environ,
+            {"DAIMON_DATA_DIR": str(external_dir), "DAIMON_ALLOW_EXTERNAL_DATA_DIR": "1"},
+            clear=False,
+        ):
+            config = Settings.from_env(project_root=Path(self.temporary.name) / "project")
+        self.assertEqual(config.data_dir, external_dir.resolve())
+
+    def test_server_settings_reads_explicit_desktop_env_file(self) -> None:
+        data_dir = Path(self.temporary.name) / "app-data"
+        env_file = Path(self.temporary.name) / ".env"
+        env_file.write_text(
+            "SYSTEM_ONE_API_KEY=mock-system-one-key\n"
+            "SYSTEM_TWO_API_KEY=mock-system-two-key\n"
+            "SYSTEM_TWO_MODEL=mock-model\n",
+            encoding="utf-8",
+        )
+        env = {
+            "DAIMON_ENV_FILE": str(env_file),
+            "DAIMON_DATA_DIR": str(data_dir),
+            "DAIMON_ALLOW_EXTERNAL_DATA_DIR": "1",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            config = server_settings(project_root=Path(self.temporary.name) / "project")
+        self.assertEqual(config.mode, "real")
+        self.assertEqual(config.data_dir, data_dir.resolve())
+        self.assertEqual(config.database_path, data_dir.resolve() / "daimon.sqlite3")
+
     def test_health_reports_simulated_or_partial_without_returning_keys(self) -> None:
         orchestrator = self.make_orchestrator(settings(system_one_api_key="private-token"))
         status, response = orchestrator.handle("GET", "/health")

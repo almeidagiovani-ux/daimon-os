@@ -16,9 +16,9 @@ Implementados CRUD de memória em SQLite local, eventos de auditoria append-only
 
 Implementados pedidos persistidos e auditados, limites editáveis por objetivo e dia UTC, estimativas antes do System Two, registro de custo real informado depois, reservas de execuções ativas e portão de aprovação para risco alto, limite excedido ou preço desconhecido. Os testes usam provedores mockados. A aprovação autoriza somente a geração de plano e não executa ferramentas.
 
-## 5. Tauri
+## 5. Casca Tauri
 
-Adicionar a casca nativa Tauri e validar permissões, empacotamento, atualizações e operação offline. Requer revisão própria da superfície de acesso local.
+Implementados o projeto Tauri 2 para Windows, ícones derivados da marca âmbar, CSP local, capacidade restrita e integração de ciclo do sidecar Python. O app conecta a um orquestrador saudável ou inicia o processo filho e o encerra ao fechar. O modo desktop usa `app_data_dir` para SQLite e `.env`, fora do bundle. Os comandos `npm run app:dev` e `npm run app:build` preparam sidecar e toolchain no pendrive. A verificação de compilação nativa ainda depende de Rust e Microsoft C++ Build Tools. Atualizações, assinatura, operação offline e teste em janela nativa seguem pendentes.
 
 ## 6. Linux e instalador
 

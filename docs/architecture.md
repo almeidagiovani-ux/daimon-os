@@ -5,7 +5,7 @@
 - A visão é um sistema operacional agent-first, com Linux mínimo e imutável.
 - A interface do assistente é a tela principal fora do Chromium. O Chromium será uma ferramenta de navegação dos agentes, sem funcionar como ambiente principal de trabalho.
 - Skills ocupam o lugar de programas tradicionais. Vários assistentes devem compartilhar estado em um ambiente com permissões governadas.
-- A interface usa React, TypeScript, Tailwind CSS, Zustand e componentes no estilo shadcn/ui. A casca Tauri será preparada em uma etapa posterior.
+- A interface usa React, TypeScript, Tailwind CSS, Zustand e componentes no estilo shadcn/ui. A casca Windows usa Tauri 2 e a mesma shell React.
 - O orquestrador é em Python. MCP integra ferramentas e dados verticalmente. A2A coordena agentes horizontalmente.
 - System One classifica tipo, dificuldade, risco e modalidade, recomenda capacidade suficiente e dimensiona a formação de agentes. Regras determinísticas permanecem em código. Baixa confiança deve escalar para System Two ou para o Giovani.
 - System Two prepara raciocínio e planos com agentes por meio de um provedor selecionado.
@@ -31,10 +31,17 @@
 - `GET /memories`, `POST /memories`, `PUT /memories/{id}` e `DELETE /memories/{id}` oferecem CRUD local. A shell exige confirmação explícita antes de apagar. Os registros não são incluídos automaticamente em solicitações aos provedores.
 - `GET /objectives` e `GET /objectives/{id}` expõem objetivos e os resultados persistidos. `/budget`, `/objectives/{id}/budget` e `/approvals` sustentam os painéis reais de limites e decisões. `GET /timeline` fornece eventos imutáveis e paginados para objetivo recebido, triagem, estimativa, aprovação, plano, erro de provedor e alterações de orçamento ou memória.
 - As migrações SQLite usam `PRAGMA user_version` e a tabela `schema_migrations`. O banco é local e não criptografado. Proteja o dispositivo e o volume que o contém.
+- `apps/shell/src-tauri` restringe a capacidade à janela principal, APIs core e um spawn sem argumentos para o executável sidecar do orquestrador. A API JavaScript não recebe shell genérico, acesso amplo ao sistema de arquivos ou cliente HTTP de Tauri.
+- A CSP de produção permite os canais IPC do Tauri e `http://127.0.0.1:8000`. A CSP de desenvolvimento acrescenta apenas o WebSocket local do Vite. O servidor Python continua vinculado a loopback e autoriza as origens Tauri e Vite configuradas pelo processo Rust.
+- Ao abrir o app desktop, `ensure_orchestrator` conecta a um serviço saudável na porta 8000 ou inicia o sidecar empacotado, define os caminhos locais e aguarda `/health`. O estado da interface mostra a falha de início e permite tentar novamente. Ao encerrar, o app mata apenas o `CommandChild` que armazenou, com grupo de processo habilitado.
+- O app empacotado resolve o diretório do usuário por `app_data_dir` do Tauri ou aceita um caminho absoluto definido por `DAIMON_DESKTOP_DATA_DIR`. O `app:dev` mantém o banco em `data/` e `.env` na raiz do repositório. Ambos passam explicitamente `DAIMON_DATA_DIR` e `DAIMON_ENV_FILE` ao sidecar. A configuração permite diretório fora da raiz apenas quando `DAIMON_ALLOW_EXTERNAL_DATA_DIR=1` foi definido pelo processo Tauri.
+- O bundle lista somente o executável do sidecar como binário externo. `.env`, SQLite e dados do usuário não são recursos do instalador. A casca não cria o `.env`; as chaves permanecem no diretório de dados do usuário e só o Python as lê.
+- `npm run app:dev` e `npm run app:build` geram ícones e empacotam o sidecar Python. O output do sidecar, PyInstaller, Rust, instaladores, `target/` e caches está ignorado pelo Git e direcionado ao pendrive. `npm run verify` valida configuração, CSP, escopo, ícones, testes Python mockados, typecheck, lint e build web sem acessar provedores.
+- O sidecar é um executável PyInstaller one-file sem console. O bootloader usa uma pasta temporária do sistema durante a execução e a remove ao sair normalmente. Essa extração temporária pode usar o volume apontado por `%TEMP%` ou `%TMP%`.
 
 ## Limites conhecidos
 
-- O projeto ainda não é sistema operacional, não inicializa Linux e não usa Tauri.
+- O projeto não é sistema operacional nem inicializa Linux. A casca Tauri e o build do sidecar estão preparados, mas a compilação e validação em janela nativa dependem de Rust, Microsoft C++ Build Tools e WebView2 no ambiente de construção.
 - Não há agente executor, MCP, A2A, política de permissões executável ou rollback.
 - Tarefas são reconstruídas a partir dos planos persistidos. As aprovações são persistidas e auditadas. Uma aprovação autoriza uma chamada de geração de plano ao System Two, sem disparar execução de ferramenta.
 - A classificação simulada é heurística demonstrativa e não é adequada a decisões reais de segurança. A triagem externa também não substitui julgamento humano.
