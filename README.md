@@ -67,6 +67,14 @@ A skill de navegação faz somente GET em HTTP ou HTTPS, exige aprovação e ver
 
 O painel Skills permite escolher um comando e informar parâmetros manualmente. Escrita e navegação aparecem primeiro como pedidos pendentes em Aprovações; após a decisão, o resultado fica visível no painel Skills. O broker não anexa memória a comandos nem envia conteúdo aos provedores.
 
+## Caixa de entrada
+
+A página Caixa de entrada recebe mensagens coladas manualmente ou arquivos `.txt`, `.md` e `.eml` UTF-8 da pasta local configurada. O orquestrador verifica a pasta a cada cinco segundos, aceita arquivos de 1 a 64 KiB, deduplica por SHA-256 e preserva cada original. `DAIMON_INBOX_DIR` escolhe a pasta; sem essa variável, ela fica em `<DAIMON_DATA_DIR>/inbox`.
+
+System One classifica cada item como urgente, importante ou ruído, estima um tipo e salva evidência e próximo passo. Confiança abaixo de 72%, erro do provedor ou fallback sem confiança calibrada exige decisão humana. Ruído apenas perde prioridade. Nada é apagado automaticamente, nenhuma conta é conectada e nenhuma resposta é enviada.
+
+Quando uma chave System One estiver configurada, a triagem recebe assunto, remetente e até 6.000 caracteres do corpo. Memórias não são anexadas. O fallback local é demonstrativo. Transformar um item em objetivo envia um recorte de até 600 caracteres ao fluxo existente de objetivo e orçamento. Isso pode chamar os provedores configurados conforme os limites existentes. O botão é manual e não envia resposta ao remetente.
+
 ## Interface web e orquestrador
 
 Requisitos para desenvolvimento web são Node.js 20 ou superior, npm e Python 3.11 ou superior. Instale as dependências com `npm install` e prepare o ambiente padrão do projeto:

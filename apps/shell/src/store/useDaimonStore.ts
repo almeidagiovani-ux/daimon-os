@@ -20,6 +20,7 @@ import {
   deleteMemory as deleteLocalMemory,
   executePlan,
   getBudget,
+  listInbox,
   getObjectiveBudget,
   getOrchestratorHealth,
   listApprovals,
@@ -60,9 +61,10 @@ interface DaimonActions {
   updateBudgetSettings: (defaultObjectiveLimitUsd: number, dailyLimitUsd: number) => Promise<void>
   updateObjectiveLimit: (objectiveId: string, limitUsd: number) => Promise<void>
   selectObjectiveBudget: (objectiveId: string) => Promise<void>
-  submitObjective: (objective: string) => Promise<void>
+  submitObjective: (objective: string, inboxItemId?: string) => Promise<boolean>
   resolveApproval: (id: string, status: Exclude<ApprovalStatus, 'pending' | 'expired'>, reason?: string) => Promise<void>
   setLatestToolResult: (result: ToolExecutionResult | null) => void
+  setInboxNewCount: (count: number) => void
 }
 
 function agentNameForRole(role: string) {
@@ -126,16 +128,18 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
   latestPlan: null,
   orchestratorHealth: null,
   latestToolResult: null,
+  inboxNewCount: 0,
   isSubmitting: false,
   errorMessage: null,
 
   setPresence: (presence) => set({ presence }),
   setLatestToolResult: (latestToolResult) => set({ latestToolResult }),
+  setInboxNewCount: (inboxNewCount) => set({ inboxNewCount }),
 
   refreshWorkspace: async () => {
     try {
-      const [health, objectivePage, timelinePage, memoryPage, budget, approvalPage] = await Promise.all([
-        getOrchestratorHealth(), listObjectives(), listTimeline(), listMemories(), getBudget(), listApprovals('all'),
+      const [health, objectivePage, timelinePage, memoryPage, budget, approvalPage, inboxPage] = await Promise.all([
+        getOrchestratorHealth(), listObjectives(), listTimeline(), listMemories(), getBudget(), listApprovals('all'), listInbox(),
       ])
       const objectives = objectivePage.items
       const newest = objectives[0]
@@ -159,6 +163,7 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
         tasks: taskRows(objectives),
         latestDecision: newest?.triage ?? null,
         latestPlan: newest?.plan ?? null,
+        inboxNewCount: inboxPage.newCount,
         latestEstimate: newest?.estimateBasis ? {
           amountUsd: newest.estimatedCostUsd,
           model: newest.estimateModel,
@@ -232,12 +237,12 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
     }
   },
 
-  submitObjective: async (objective) => {
+  submitObjective: async (objective, inboxItemId) => {
     const cleanObjective = objective.trim()
-    if (!cleanObjective || get().isSubmitting) return
+    if (!cleanObjective || get().isSubmitting) return false
     set({ presence: 'thinking', isSubmitting: true, errorMessage: null, latestEstimate: null, latestDecision: null, latestPlan: null })
     try {
-      const triage: SystemOneDecision = await triageObjective(cleanObjective)
+      const triage: SystemOneDecision = await triageObjective(cleanObjective, inboxItemId)
       set({ latestDecision: triage, presence: 'working' })
       await get().refreshWorkspace()
       const preparation = await createPlan(cleanObjective, triage)
@@ -245,7 +250,7 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
       if (preparation.status === 'approval_required') {
         await get().refreshWorkspace()
         set({ presence: 'awaiting_approval' })
-        return
+        return true
       }
       await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
       const result = await executePlan(preparation.objectiveId, preparation.estimateId)
@@ -253,14 +258,16 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
         set((state) => setPreparation(state, result))
         await get().refreshWorkspace()
         set({ presence: 'awaiting_approval' })
-        return
+        return true
       }
       set({ latestPlan: result, presence: triage.risk === 'high' ? 'awaiting_approval' : 'working' })
       await get().refreshWorkspace()
+      return true
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Falha inesperada ao falar com o orquestrador.'
       set({ presence: 'listening', errorMessage: message })
       await get().refreshWorkspace()
+      return false
     } finally {
       set({ isSubmitting: false })
     }

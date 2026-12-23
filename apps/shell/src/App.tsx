@@ -29,6 +29,7 @@ import { PresenceOrb } from './components/PresenceOrb'
 import { BudgetPanel } from './components/BudgetPanel'
 import { MemoryPanel } from './components/MemoryPanel'
 import { SkillsPanel } from './components/SkillsPanel'
+import { InboxPanel } from './components/InboxPanel'
 import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
 import { useDaimonStore } from './store/useDaimonStore'
@@ -182,6 +183,7 @@ function App() {
   const refreshWorkspace = useDaimonStore((state) => state.refreshWorkspace)
   const loadMoreTimeline = useDaimonStore((state) => state.loadMoreTimeline)
   const submitObjective = useDaimonStore((state) => state.submitObjective)
+  const inboxNewCount = useDaimonStore((state) => state.inboxNewCount)
   const [objective, setObjective] = useState('')
   const [activeNav, setActiveNav] = useState('overview')
   const [desktopReady, setDesktopReady] = useState(() => !isTauri())
@@ -220,7 +222,7 @@ function App() {
     { id: 'approvals', label: 'Aprovações', icon: ShieldCheck, count: pendingApprovals },
     { id: 'memory', label: 'Memória', icon: Layers3 },
     { id: 'skills', label: 'Skills', icon: Wrench },
-    { id: 'inbox', label: 'Caixa de entrada', icon: Inbox },
+    { id: 'inbox', label: 'Caixa de entrada', icon: Inbox, count: inboxNewCount },
   ]
 
   function navigateTo(id: string) {
@@ -231,7 +233,7 @@ function App() {
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!objective.trim() || isSubmitting) return
-    void submitObjective(objective).then(() => setObjective(''))
+    void submitObjective(objective).then((submitted) => { if (submitted) setObjective('') })
   }
 
   const systemOneLabel = latestDecision
@@ -503,9 +505,7 @@ function App() {
 
           <SkillsPanel />
 
-          <section className="prepared-grid" aria-label="Áreas em preparação">
-            <article className="prepared-card" id="inbox"><div className="prepared-icon"><Inbox size={16} /></div><div><span>EM PREPARAÇÃO</span><h2>Caixa de entrada</h2><p>Nenhuma conta ou serviço está conectado.</p></div><ArrowRight size={15} /></article>
-          </section>
+          <InboxPanel />
 
           <footer className="prototype-footer" id="limits">
             <div><span className="footer-brand-mark"><Sparkles size={14} /></span><strong>Daimon OS</strong><span>Fundação e interface de demonstração</span></div>

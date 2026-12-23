@@ -54,9 +54,17 @@ def response_for_triage(**overrides: Any) -> dict[str, Any]:
 
 
 class StubGateway:
-    def __init__(self, risk: str = "low", actual_cost_usd: float | None = 0.12) -> None:
+    def __init__(
+        self,
+        risk: str = "low",
+        actual_cost_usd: float | None = 0.12,
+        inbox_confidence: float | None = 0.86,
+        inbox_classification: str = "important",
+    ) -> None:
         self.risk = risk
         self.actual_cost_usd = actual_cost_usd
+        self.inbox_confidence = inbox_confidence
+        self.inbox_classification = inbox_classification
         self.plan_calls = 0
 
     def triage(self, _objective: str) -> dict[str, Any]:
@@ -75,6 +83,23 @@ class StubGateway:
             "summary": "Plano mockado para teste.",
             "tasks": [{"id": "review", "title": "Revisar proposta", "assignee": "Planejamento", "nextStep": "Conferir o escopo."}],
             "nextSteps": ["Revisar o plano"],
+        }
+
+    def triage_inbox_item(self, _subject: str, _sender: str, _body: str) -> dict[str, Any]:
+        return {
+            "simulated": False,
+            "provider": "mock-system-one",
+            "model": "mock-inbox-triage",
+            "classification": self.inbox_classification,
+            "itemType": "request_reply",
+            "confidence": self.inbox_confidence,
+            "probabilities": {
+                "urgent": self.inbox_confidence or 0.0 if self.inbox_classification == "urgent" else 0.08,
+                "important": self.inbox_confidence or 0.0 if self.inbox_classification == "important" else 0.08,
+                "noise": self.inbox_confidence or 0.0 if self.inbox_classification == "noise" else 0.02,
+            },
+            "evidence": "Fixture mockada encontrou uma solicitação de acompanhamento.",
+            "nextStep": "Revisar o item e decidir se deve virar objetivo.",
         }
 
 
@@ -766,6 +791,192 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(result["toolResult"]["status"], "error")
         self.assertIn("manifesto mudou", result["toolResult"]["message"])
         self.assertFalse((workspace / "changed.txt").exists())
+
+    def test_inbox_schema_migration_is_idempotent_and_preserves_existing_objectives(self) -> None:
+        objective_id = self.store.create_objective("Objetivo anterior à caixa de entrada")
+        before = self.store.get_objective(objective_id)
+
+        self.store.migrate()
+        self.store.migrate()
+
+        after = self.store.get_objective(objective_id)
+        connection = sqlite3.connect(self.database_path)
+        try:
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            migration_count = connection.execute("SELECT COUNT(*) FROM schema_migrations WHERE version=3").fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(version, 3)
+        self.assertEqual(migration_count, 1)
+        self.assertEqual(before["objective"], after["objective"])
+
+    def test_manual_inbox_item_is_triaged_and_audited_without_body(self) -> None:
+        orchestrator = self.make_orchestrator(gateway=StubGateway())
+        private_body = "BODY-PRIVATE-7711: revise esta proposta amanhã"
+
+        status, item = orchestrator.handle("POST", "/inbox", {
+            "subject": "Proposta",
+            "sender": "contato@example.test",
+            "body": private_body,
+        })
+
+        self.assertEqual(status, 201)
+        self.assertEqual(item["source"], "manual")
+        self.assertEqual(item["classification"], "important")
+        self.assertEqual(item["state"], "triaged")
+        self.assertEqual(item["confidence"], 0.86)
+        self.assertEqual(item["body"], private_body)
+        events = orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]
+        self.assertIn("inbox_item_received", {event["eventType"] for event in events})
+        self.assertIn("inbox_item_triaged", {event["eventType"] for event in events})
+        self.assertNotIn(private_body, json.dumps(events, ensure_ascii=False))
+
+    def test_low_confidence_inbox_triage_waits_for_human_and_is_not_archived(self) -> None:
+        orchestrator = self.make_orchestrator(gateway=StubGateway(inbox_confidence=0.38))
+
+        _status, item = orchestrator.handle("POST", "/inbox", {"body": "Mensagem sem sinal claro."})
+
+        self.assertEqual(item["state"], "awaiting_decision")
+        self.assertEqual(item["classification"], "important")
+        self.assertEqual(item["confidence"], 0.38)
+        self.assertTrue(item["isNew"])
+        self.assertIsNone(item["objectiveId"])
+        events = orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]
+        self.assertIn("inbox_review_required", {event["eventType"] for event in events})
+
+    def test_local_inbox_folder_deduplicates_by_hash_and_preserves_original(self) -> None:
+        inbox_directory = Path(self.temporary.name) / "drop-folder"
+        inbox_directory.mkdir()
+        original = inbox_directory / "proposal.txt"
+        original_body = "LOCAL-FILE-PRIVATE-8802\nPor favor revise a proposta."
+        original.write_text(original_body, encoding="utf-8")
+        orchestrator = self.make_orchestrator(settings(inbox_dir=inbox_directory), gateway=StubGateway())
+
+        first = orchestrator.scan_local_inbox_folder()
+        second = orchestrator.scan_local_inbox_folder()
+        listed = orchestrator.handle("GET", "/inbox")[1]
+
+        self.assertEqual(first["imported"], 1)
+        self.assertEqual(second["duplicates"], 1)
+        self.assertEqual(listed["total"], 1)
+        self.assertEqual(listed["items"][0]["source"], "local_folder")
+        self.assertEqual(listed["items"][0]["reference"], "proposal.txt")
+        self.assertTrue(original.exists())
+        self.assertEqual(original.read_text(encoding="utf-8"), original_body)
+
+    def test_archive_and_mark_important_are_persisted_decisions(self) -> None:
+        orchestrator = self.make_orchestrator(gateway=StubGateway(inbox_confidence=0.4))
+        _, first = orchestrator.handle("POST", "/inbox", {"subject": "A", "body": "Archive me."})
+        _, second = orchestrator.handle("POST", "/inbox", {"subject": "B", "body": "Please review."})
+
+        archived_status, archived = orchestrator.handle("POST", f"/inbox/{first['id']}/archive", {})
+        important_status, important = orchestrator.handle("POST", f"/inbox/{second['id']}/important", {})
+        summary_status, summary = orchestrator.handle("GET", "/inbox")
+        events = orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]
+
+        self.assertEqual(archived_status, 200)
+        self.assertEqual(archived["state"], "archived")
+        self.assertEqual(important_status, 200)
+        self.assertEqual(important["classification"], "important")
+        self.assertEqual(important["state"], "triaged")
+        self.assertEqual(summary_status, 200)
+        self.assertEqual(summary["newCount"], 0)
+        self.assertIn("inbox_item_archived", {event["eventType"] for event in events})
+        self.assertIn("inbox_item_marked_important", {event["eventType"] for event in events})
+
+    def test_promoting_inbox_item_creates_existing_objective_triage_flow_and_hides_body_from_timeline(self) -> None:
+        orchestrator = self.make_orchestrator(gateway=StubGateway())
+        private_body = "CONVERT-ME-PRIVATE-9921: preparar uma proposta para cliente"
+        _, item = orchestrator.handle("POST", "/inbox", {"subject": "Novo cliente", "body": private_body})
+
+        status, triage = orchestrator.handle("POST", "/triage", {
+            "objective": f"Revisar a oportunidade Novo cliente · {private_body}",
+            "inboxItemId": item["id"],
+        })
+        promoted = orchestrator.store.get_inbox_item(item["id"])
+        objective = orchestrator.store.get_objective(triage["objectiveId"])
+        events = orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]
+
+        self.assertEqual(status, 200)
+        self.assertEqual(promoted["state"], "archived")
+        self.assertEqual(promoted["objectiveId"], triage["objectiveId"])
+        self.assertEqual(objective["objective"], f"Revisar a oportunidade Novo cliente · {private_body}")
+        self.assertIn("inbox_item_promoted", {event["eventType"] for event in events})
+        self.assertNotIn(private_body, json.dumps(events, ensure_ascii=False))
+
+    def test_system_one_inbox_fallback_is_honest_and_makes_no_provider_call(self) -> None:
+        calls: list[str] = []
+        gateway = ProviderGateway(settings(), post_json=lambda url, *_args: calls.append(url))
+        orchestrator = self.make_orchestrator(gateway=gateway)
+
+        status, item = orchestrator.handle("POST", "/inbox", {
+            "subject": "Newsletter",
+            "body": "Newsletter semanal. Cancelar inscrição.",
+        })
+
+        self.assertEqual(status, 201)
+        self.assertTrue(item["simulated"])
+        self.assertEqual(item["classification"], "noise")
+        self.assertIsNone(item["confidence"])
+        self.assertEqual(item["state"], "awaiting_decision")
+        self.assertIn("sem confiança calibrada", item["evidence"])
+        self.assertEqual(calls, [])
+
+    def test_inbox_filters_and_queue_order_keep_urgent_items_first(self) -> None:
+        important_app = self.make_orchestrator(gateway=StubGateway())
+        urgent_app = self.make_orchestrator(gateway=StubGateway(inbox_classification="urgent"))
+        important_app.handle("POST", "/inbox", {"subject": "Acompanhamento", "body": "Item importante."})
+        urgent_app.handle("POST", "/inbox", {"subject": "Prazo imediato", "body": "Item urgente."})
+
+        _status, active = important_app.handle("GET", "/inbox?state=active")
+        _filter_status, urgent = important_app.handle("GET", "/inbox?state=new&classification=urgent")
+
+        self.assertEqual(active["total"], 2)
+        self.assertEqual(active["items"][0]["classification"], "urgent")
+        self.assertEqual(urgent["total"], 1)
+        self.assertEqual(urgent["items"][0]["subject"], "Prazo imediato")
+        self.assertEqual(active["newCount"], 2)
+
+    def test_inbox_provider_error_is_logged_and_waits_for_human(self) -> None:
+        class BrokenInboxGateway(StubGateway):
+            def triage_inbox_item(self, _subject: str, _sender: str, _body: str) -> dict[str, Any]:
+                raise ProviderError("System One indisponível.")
+
+        orchestrator = self.make_orchestrator(gateway=BrokenInboxGateway())
+        private_body = "BODY-ON-PROVIDER-ERROR-4431"
+
+        status, item = orchestrator.handle("POST", "/inbox", {"body": private_body})
+        events = orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]
+
+        self.assertEqual(status, 201)
+        self.assertEqual(item["state"], "awaiting_decision")
+        self.assertEqual(item["errorMessage"], "System One indisponível.")
+        self.assertIn("inbox_error", {event["eventType"] for event in events})
+        self.assertNotIn(private_body, json.dumps(events, ensure_ascii=False))
+
+    def test_provider_gateway_sends_only_bounded_inbox_excerpt_to_mock_system_one(self) -> None:
+        captured: list[dict[str, Any]] = []
+
+        def mock_post(_url: str, _headers: dict[str, str], payload: dict[str, Any], _timeout: float):
+            captured.append(payload)
+            return 200, {
+                "model": "mock-jev-inbox",
+                "answers": {
+                    "urgent": {"noul": 0.86}, "important": {"noul": 0.74}, "noise": {"noul": 0.01},
+                    "type_reply": {"noul": 0.90}, "type_deadline": {"noul": 0.25}, "type_payment": {"noul": 0.02},
+                    "type_lead": {"noul": 0.03}, "type_notice": {"noul": 0.01}, "type_other": {"noul": 0.04},
+                },
+            }, {}
+
+        gateway = ProviderGateway(settings(system_one_api_key="mock-only"), post_json=mock_post)
+        triage = gateway.triage_inbox_item("Assunto", "remetente@example.test", "x" * 9000)
+        sent_state = json.loads(captured[0]["state"])
+
+        self.assertEqual(triage["classification"], "urgent")
+        self.assertEqual(triage["itemType"], "request_reply")
+        self.assertEqual(triage["confidence"], 0.86)
+        self.assertEqual(len(sent_state["message_excerpt"]), 6000)
+        self.assertNotIn("memories", captured[0])
 
 
 if __name__ == "__main__":

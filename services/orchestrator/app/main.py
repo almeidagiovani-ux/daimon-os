@@ -18,12 +18,15 @@ from .contracts import (
     text_value,
     validate_approval_decision,
     validate_budget_settings,
+    validate_inbox_input,
+    validate_inbox_triage,
     validate_memory_input,
     validate_objective_budget,
     validate_tool_execution,
     validate_triage,
 )
 from .providers import ProviderError, ProviderGateway
+from .inbox import LocalInboxFolderWatcher
 from .storage import LocalStore, StoreConflict, StoreNotFound
 from .tool_broker import ToolBroker
 
@@ -74,11 +77,58 @@ class Orchestrator:
             settings.daily_budget_usd,
         )
         workspace_directory = settings.workspace_dir or (self.store.database_path.parent / "workspace")
+        self.inbox_directory = settings.inbox_dir or (self.store.database_path.parent / "inbox")
         self.tool_broker = tool_broker or ToolBroker(
             self.store,
             workspace_directory,
             allowed_permissions=settings.tool_permissions,
         )
+        self.local_inbox_watcher = LocalInboxFolderWatcher(
+            self.inbox_directory,
+            self._ingest_local_inbox_file,
+            lambda message: self.store.record_inbox_error(None, "Pasta de entrada local", message),
+        )
+
+    def _triage_inbox_item(self, item: dict[str, Any]) -> dict[str, Any]:
+        try:
+            triage = validate_inbox_triage(
+                self.gateway.triage_inbox_item(item["subject"], item["sender"], item["body"])
+            )
+        except (ProviderError, ContractError) as exc:
+            self.store.record_inbox_error(item["id"], "System One", str(exc))
+            return self.store.get_inbox_item(item["id"]) or item
+        return self.store.record_inbox_triage(item["id"], triage)
+
+    def _ingest_local_inbox_file(self, file_name: str, body: str, source_hash: str) -> bool:
+        item, created = self.store.create_inbox_item(
+            {
+                "source": "local_folder",
+                "channel": "file",
+                "sender": "",
+                "subject": Path(file_name).stem[:240],
+                "body": body,
+                "reference": file_name[:240],
+            },
+            source_hash=source_hash,
+        )
+        if created:
+            self._triage_inbox_item(item)
+        return created
+
+    def receive_manual_inbox_item(self, item_input: dict[str, str]) -> dict[str, Any]:
+        item, _created = self.store.create_inbox_item(
+            {
+                "source": "manual",
+                "channel": "manual",
+                "sender": item_input["sender"],
+                "subject": item_input["subject"],
+                "body": item_input["body"],
+            }
+        )
+        return self._triage_inbox_item(item)
+
+    def scan_local_inbox_folder(self) -> dict[str, int]:
+        return self.local_inbox_watcher.scan_once()
 
     @staticmethod
     def _page(query: dict[str, list[str]]) -> tuple[int, int]:
@@ -119,6 +169,41 @@ class Orchestrator:
                 request = validate_tool_execution(body)
                 result = self.tool_broker.execute(request, request["actor"])
                 return (202 if result["status"] == "approval_required" else 200), result
+            if method == "GET" and path == "/inbox":
+                limit, offset = self._page(query)
+                state = query.get("state", [None])[0]
+                classification = query.get("classification", [None])[0]
+                if state == "all":
+                    state = None
+                if classification == "all":
+                    classification = None
+                if state is not None and state not in {"new", "triaged", "awaiting_decision", "archived", "active"}:
+                    raise ContractError("state de entrada inválido.")
+                if classification is not None and classification not in {"urgent", "important", "noise"}:
+                    raise ContractError("classification de entrada inválida.")
+                return 200, {
+                    **self.store.list_inbox_items(limit, offset, state, classification),
+                    "localFolder": str(self.inbox_directory),
+                    "acceptedExtensions": [".txt", ".md", ".eml"],
+                }
+            if method == "POST" and path == "/inbox":
+                item_input = validate_inbox_input(body)
+                return 201, self.receive_manual_inbox_item(item_input)
+            if method == "POST" and path == "/inbox/scan":
+                return 200, self.scan_local_inbox_folder()
+            inbox_item_match = re.fullmatch(r"/inbox/([a-f0-9]{32})", path)
+            if method == "GET" and inbox_item_match:
+                item = self.store.get_inbox_item(inbox_item_match.group(1))
+                return (200, item) if item else (404, {"detail": "Item da caixa de entrada não encontrado."})
+            inbox_action_match = re.fullmatch(r"/inbox/([a-f0-9]{32})/(seen|archive|important)", path)
+            if method == "POST" and inbox_action_match:
+                item_id, action = inbox_action_match.groups()
+                if action == "seen":
+                    item = self.store.mark_inbox_seen(item_id)
+                    return (200, item) if item else (404, {"detail": "Item da caixa de entrada não encontrado."})
+                if action == "archive":
+                    return 200, self.store.archive_inbox_item(item_id, "Giovani")
+                return 200, self.store.mark_inbox_important(item_id, "Giovani")
             if method == "GET" and path == "/timeline":
                 limit, offset = self._page(query)
                 return 200, self.store.list_events(limit, offset)
@@ -199,14 +284,26 @@ class Orchestrator:
             if method == "POST" and path == "/triage":
                 data = object_value(body, "request")
                 objective = text_value(data.get("objective"), "objective", 600)
-                objective_id = self.store.create_objective(objective)
+                inbox_item_id = data.get("inboxItemId")
+                if inbox_item_id is not None:
+                    inbox_item_id = text_value(inbox_item_id, "inboxItemId", 32)
+                    inbox_item = self.store.get_inbox_item(inbox_item_id)
+                    if inbox_item is None:
+                        raise StoreNotFound("Item da caixa de entrada não encontrado.")
+                    if inbox_item["state"] == "archived" or inbox_item["objectiveId"] is not None:
+                        raise StoreConflict("O item já foi arquivado ou transformado em objetivo.")
+                objective_id = self.store.create_objective(objective, include_objective_text=inbox_item_id is None)
                 try:
                     triage = validate_triage(self.gateway.triage(objective))
                 except ProviderError as exc:
-                    self.store.record_provider_error(objective_id, "System One", str(exc))
+                    self.store.record_provider_error(objective_id, "System One", str(exc), include_objective_text=inbox_item_id is None)
+                    if inbox_item_id is not None:
+                        self.store.record_inbox_error(inbox_item_id, "System One", str(exc))
                     raise
                 triage["objectiveId"] = objective_id
-                self.store.save_triage(objective_id, triage)
+                self.store.save_triage(objective_id, triage, include_objective_text=inbox_item_id is None)
+                if inbox_item_id is not None:
+                    self.store.promote_inbox_item(inbox_item_id, objective_id)
                 return 200, triage
             if method == "POST" and path == "/plan/prepare":
                 data = object_value(body, "request")
@@ -244,14 +341,22 @@ class Orchestrator:
                 return 200, plan
             return 404, {"detail": "Rota não encontrada."}
         except StoreNotFound as exc:
+            if path.startswith("/inbox"):
+                self.store.record_inbox_error(None, "Shell local", str(exc))
             return 404, {"detail": str(exc)}
         except StoreConflict as exc:
+            if path.startswith("/inbox"):
+                self.store.record_inbox_error(None, "Shell local", str(exc))
             return 409, {"detail": str(exc)}
         except ContractError as exc:
+            if path.startswith("/inbox"):
+                self.store.record_inbox_error(None, "Shell local", str(exc))
             return 422, {"detail": str(exc)}
         except ProviderError as exc:
             return 502, {"detail": str(exc)}
         except sqlite3.Error:
+            if path.startswith("/inbox"):
+                self.store.record_inbox_error(None, "Shell local", "Falha no armazenamento SQLite local.")
             return 500, {"detail": "Falha no armazenamento SQLite local."}
 
 
@@ -339,6 +444,7 @@ def serve() -> None:
     settings = server_settings()
     app = Orchestrator(settings)
     server = ThreadingHTTPServer(("127.0.0.1", settings.orchestrator_port), handler_for(app))
+    app.local_inbox_watcher.start()
     if sys.stdout is not None:
         print(f"Daimon orchestrator listening at http://127.0.0.1:{settings.orchestrator_port}")
     try:
@@ -346,6 +452,7 @@ def serve() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        app.local_inbox_watcher.stop()
         server.server_close()
 
 

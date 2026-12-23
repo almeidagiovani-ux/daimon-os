@@ -44,6 +44,7 @@ class Settings:
     system_two_input_usd_per_1k_tokens: float | None = None
     system_two_output_usd_per_1k_tokens: float | None = None
     workspace_dir: Path | None = None
+    inbox_dir: Path | None = None
     tool_permissions: tuple[str, ...] = ("read_files",)
 
     @classmethod
@@ -77,6 +78,12 @@ class Settings:
             if not workspace_dir.is_absolute():
                 workspace_dir = data_dir / workspace_dir
             workspace_dir = workspace_dir.resolve()
+        configured_inbox_dir = os.getenv("DAIMON_INBOX_DIR", "").strip()
+        inbox_dir = Path(configured_inbox_dir).expanduser() if configured_inbox_dir else None
+        if inbox_dir is not None:
+            if not inbox_dir.is_absolute():
+                inbox_dir = data_dir / inbox_dir
+            inbox_dir = inbox_dir.resolve()
         permission_values = tuple(dict.fromkeys(
             value.strip() for value in os.getenv("DAIMON_TOOL_PERMISSIONS", "read_files").split(",") if value.strip()
         ))
@@ -97,6 +104,7 @@ class Settings:
             system_two_input_usd_per_1k_tokens=_optional_nonnegative_float("SYSTEM_TWO_INPUT_USD_PER_1K_TOKENS"),
             system_two_output_usd_per_1k_tokens=_optional_nonnegative_float("SYSTEM_TWO_OUTPUT_USD_PER_1K_TOKENS"),
             workspace_dir=workspace_dir,
+            inbox_dir=inbox_dir,
             tool_permissions=permission_values,
         )
 

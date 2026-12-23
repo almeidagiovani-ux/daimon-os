@@ -23,6 +23,7 @@ As variáveis são lidas do `.env` na raiz do repositório e do ambiente do proc
 | `ORCHESTRATOR_PORT` | `8000` | Porta local do serviço |
 | `ORCHESTRATOR_SHELL_ORIGINS` | `http://127.0.0.1:5173,http://localhost:5173` | Origens locais permitidas pelo CORS |
 | `DAIMON_DATA_DIR` | `data` | Diretório local do banco, relativo à raiz ou absoluto dentro do repositório |
+| `DAIMON_INBOX_DIR` | `<DAIMON_DATA_DIR>/inbox` | Pasta local observada para arquivos de entrada; pode ser caminho relativo ao diretório de dados ou caminho absoluto |
 | `DAIMON_ENV_FILE` | `.env` na raiz | Caminho explícito do arquivo local de variáveis |
 | `DAIMON_ALLOW_EXTERNAL_DATA_DIR` | vazio | Somente o launcher desktop define `1` para permitir dados fora do repositório |
 
@@ -37,6 +38,14 @@ No modo navegador, `.env.example` e `.env` ficam na raiz, e `.env` está ignorad
 Os manifestos ficam em `skills/<nome>/skill.json`. `GET /skills` lista apenas skills válidas e informa erros de manifesto. `POST /tools/execute` recebe `skillId`, `commandId`, `parameters` tipados e `actor`; o broker valida a chamada antes de qualquer efeito. `GET /approvals` e as rotas existentes de decisão administram pedidos de ferramenta como `external_action`. Aprovar consome a autorização uma única vez e revalida o hash e as permissões do manifesto.
 
 `DAIMON_TOOL_PERMISSIONS` é uma lista separada por vírgulas. O padrão é `read_files`. Permissões ausentes, risco alto e comandos com `requiresApproval` criam pedidos em vez de executar. A pasta de trabalho é `<DAIMON_DATA_DIR>/workspace` ou o caminho de `DAIMON_WORKSPACE_DIR`. Leitura tem limite de 64 KiB e escrita, sempre aprovada, 32 KiB. A skill `public-web` só faz GET HTTP(S) público, sem login, cookies, formulários ou ações de escrita. A linha do tempo registra ator, skill, comando, parâmetros resumidos sem conteúdo e resultado.
+
+## Caixa de entrada local
+
+`GET /inbox` lista itens e aceita os filtros `state`, `classification`, `limit` e `offset`. `POST /inbox` recebe `{ "subject": "...", "sender": "...", "body": "..." }` e triage o item com System One. `POST /inbox/scan` verifica a pasta sem remover arquivos. O servidor também a observa a cada cinco segundos. São aceitos `.txt`, `.md` e `.eml` UTF-8 com 1 a 64 KiB, deduplicados por hash SHA-256.
+
+`GET /inbox/{id}` lê o item completo. `POST /inbox/{id}/seen`, `/archive` e `/important` registram ou aplicam decisões locais. A conversão usa `POST /triage` com `inboxItemId` e segue o fluxo de orçamento/planejamento da aplicação. Nenhum desses endpoints envia resposta ao remetente.
+
+A triagem envia ao System One somente o assunto, remetente e até 6.000 caracteres do corpo quando a chave está configurada. Confiança abaixo de 72%, erro e fallback simulado ficam aguardando decisão. O fallback não inventa confiança calibrada. Conteúdo de mensagem não é anexado a memórias nem incluído nos eventos da linha do tempo. A conversão manual em objetivo pode chamar os provedores conforme a configuração e os portões de orçamento já existentes.
 
 ## Executar
 
@@ -76,4 +85,4 @@ Timeouts, erros HTTP e payloads inválidos viram mensagens curtas sem ecoar corp
 services/orchestrator/.venv/Scripts/python.exe services/orchestrator/tests/test_api.py -q
 ```
 
-Os testes usam funções mockadas e cobrem fallback, triagem TypeSafe, plano OpenRouter, CRUD de memória, eventos imutáveis, persistência após reinicializar a camada de serviço, isolamento de memória, entradas inválidas e erro sanitizado. Nenhum teste chama a rede.
+Os testes usam funções mockadas e cobrem fallback, triagem TypeSafe, plano OpenRouter, CRUD de memória, eventos imutáveis, persistência após reinicializar a camada de serviço, isolamento de memória, entradas inválidas, erro sanitizado, migração da caixa de entrada, deduplicação por hash, preservação dos arquivos, revisão por baixa confiança, arquivamento e conversão em objetivo. Nenhum teste chama a rede.

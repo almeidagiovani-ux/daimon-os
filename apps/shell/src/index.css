@@ -254,3 +254,83 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+.inbox-panel { margin-top: 14px; scroll-margin-top: 70px; }
+.inbox-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.inbox-heading h2 { margin: 4px 0 0; color: #e6e1d5; font-size: 15px; font-weight: 540; letter-spacing: -.025em; }
+.inbox-heading p { max-width: 680px; margin: 6px 0 0; color: #928d80; font-size: 9px; line-height: 1.5; }
+.inbox-heading-actions { display: flex; align-items: center; gap: 7px; }
+.inbox-privacy-note { display: flex; align-items: flex-start; gap: 7px; margin-top: 12px; padding: 8px 9px; border: 1px solid rgba(166,182,154,.18); border-radius: 6px; color: #aeb8a1; background: rgba(166,182,154,.035); font-size: 8px; line-height: 1.5; }
+.inbox-privacy-note svg { flex: 0 0 auto; margin-top: 1px; color: #c6ad67; }
+.inbox-compose { margin-top: 11px; overflow: hidden; border: 1px solid #39372e; border-radius: 7px; background: rgba(255,255,255,.012); }
+.inbox-compose-title { display: flex; align-items: center; gap: 7px; padding: 9px 10px; border-bottom: 1px solid #343229; color: #c8c1b0; font-size: 9px; }
+.inbox-compose-title svg { color: #c3a65f; }.inbox-compose-title span { margin-left: auto; color: #797568; font-size: 7px; }
+.inbox-compose-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; padding: 10px; }
+.inbox-compose-fields label { display: grid; gap: 5px; color: #a7a193; font-size: 8px; }
+.inbox-compose-fields input, .inbox-compose-fields textarea, .inbox-list-heading select { width: 100%; min-width: 0; padding: 8px 9px; border: 1px solid #454238; border-radius: 6px; color: #e5e0d5; background: #1b1a17; font-size: 9px; }
+.inbox-compose-fields input::placeholder, .inbox-compose-fields textarea::placeholder { color: #726e63; }
+.inbox-compose-fields textarea { min-height: 74px; resize: vertical; line-height: 1.5; }
+.inbox-compose-body, .inbox-compose-footer { grid-column: 1 / -1; }
+.inbox-compose-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.inbox-compose-footer > span { color: #777367; font-size: 7px; }
+.inbox-folder-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 9px; padding: 9px 10px; border: 1px solid #35332b; border-radius: 6px; background: rgba(255,255,255,.01); }
+.inbox-folder-row > div { display: flex; min-width: 0; align-items: flex-start; gap: 7px; color: #a99a68; }
+.inbox-folder-row > div > span { display: grid; min-width: 0; gap: 3px; }
+.inbox-folder-row strong { color: #c4beaf; font-size: 8px; font-weight: 550; }
+.inbox-folder-row code { overflow: hidden; color: #9b947f; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-folder-row small { color: #777367; font-size: 7px; line-height: 1.4; }
+.inbox-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 13px; }
+.inbox-list-heading > strong { color: #d3cebf; font-size: 10px; font-weight: 550; }
+.inbox-list-heading > div { display: flex; gap: 7px; }
+.inbox-list-heading label { display: flex; align-items: center; gap: 5px; color: #918b7d; font-size: 7px; }
+.inbox-list-heading select { min-height: 28px; width: auto; padding: 4px 7px; font-size: 8px; }
+.inbox-feedback { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; padding: 8px; border: 1px solid rgba(166,182,154,.18); border-radius: 6px; color: #b9c6ab; background: rgba(166,182,154,.035); font-size: 8px; line-height: 1.45; }
+.inbox-feedback svg { flex: 0 0 auto; margin-top: 1px; }
+.inbox-feedback-error { border-color: rgba(191,118,104,.24); color: #e3aaa0; background: rgba(143,69,61,.055); }
+.inbox-empty { display: flex; align-items: center; gap: 7px; padding: 13px 2px; color: #918c80; font-size: 9px; }
+.inbox-workspace { display: grid; grid-template-columns: minmax(210px,.7fr) minmax(0,1.3fr); gap: 9px; margin-top: 9px; }
+.inbox-list { display: grid; align-content: start; gap: 5px; min-width: 0; max-height: 550px; overflow: auto; padding-right: 2px; }
+.inbox-list-item { display: flex; align-items: flex-start; gap: 7px; width: 100%; min-width: 0; padding: 8px; border: 1px solid #37352d; border-radius: 6px; color: #aaa596; background: rgba(255,255,255,.012); text-align: left; cursor: pointer; }
+.inbox-list-item:hover, .inbox-list-item-selected { border-color: #65583b; background: rgba(231,189,97,.035); }
+.inbox-item-icon { display: grid; flex: 0 0 auto; place-items: center; width: 18px; height: 18px; color: #b79e5b; }
+.inbox-new-dot { width: 6px; height: 6px; border-radius: 50%; background: #e1bd63; box-shadow: 0 0 8px rgba(231,189,97,.44); }
+.inbox-list-copy { display: grid; min-width: 0; flex: 1; gap: 4px; }
+.inbox-list-top { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+.inbox-list-top strong { overflow: hidden; color: #d2ccbf; font-size: 8px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-list-copy > span:not(.inbox-list-top) { overflow: hidden; color: #928d80; font-size: 7px; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-list-copy small { color: #777367; font-size: 7px; }
+.inbox-detail { display: grid; align-content: start; gap: 8px; min-width: 0; padding: 10px; border: 1px solid #37352d; border-radius: 7px; background: rgba(255,255,255,.012); }
+.inbox-detail-empty { display: grid; justify-items: center; gap: 5px; min-height: 170px; align-content: center; color: #777367; text-align: center; }
+.inbox-detail-empty svg { color: #927b48; }.inbox-detail-empty strong { color: #bdb7a9; font-size: 9px; font-weight: 540; }.inbox-detail-empty span { font-size: 8px; }
+.inbox-detail-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 9px; }
+.inbox-detail-top h3 { margin: 4px 0 0; color: #e2ddd0; font-size: 12px; font-weight: 550; overflow-wrap: anywhere; }
+.inbox-detail-meta { display: flex; flex-wrap: wrap; gap: 5px 11px; color: #858174; font-size: 7px; }
+.inbox-review-callout { display: flex; align-items: flex-start; gap: 6px; padding: 8px; border: 1px solid rgba(231,189,97,.22); border-radius: 6px; color: #e0c77e; background: rgba(231,189,97,.04); font-size: 8px; line-height: 1.45; }
+.inbox-review-callout svg { flex: 0 0 auto; margin-top: 1px; }
+.inbox-evidence, .inbox-message { padding: 8px; border: 1px solid #343229; border-radius: 6px; background: rgba(0,0,0,.08); }
+.inbox-evidence strong, .inbox-message strong { color: #b8ad8b; font-size: 7px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.inbox-evidence p, .inbox-message p { margin: 4px 0 0; color: #aca698; font-size: 8px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.inbox-message p { max-height: 220px; overflow: auto; color: #c1bcaf; }
+.inbox-item-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.inbox-action-note, .inbox-footnote { color: #777367; font-size: 7px; line-height: 1.5; }
+.inbox-footnote { margin: 9px 0 0; }
+.inbox-spin { animation: inbox-rotate 1s linear infinite; }
+@keyframes inbox-rotate { to { transform: rotate(360deg); } }
+
+@media (max-width: 850px) {
+  .inbox-workspace { grid-template-columns: 1fr; }
+  .inbox-list { max-height: 250px; }
+}
+@media (max-width: 640px) {
+  .inbox-heading, .inbox-folder-row, .inbox-compose-footer { align-items: flex-start; flex-direction: column; }
+  .inbox-heading-actions { align-items: flex-start; flex-direction: column; }
+  .inbox-compose-fields { grid-template-columns: 1fr; }
+  .inbox-compose-body, .inbox-compose-footer { grid-column: auto; }
+  .inbox-compose-title { flex-wrap: wrap; }
+  .inbox-compose-title span { width: 100%; margin-left: 21px; }
+  .inbox-list-heading { align-items: flex-start; flex-direction: column; }
+  .inbox-list-heading > div { width: 100%; flex-wrap: wrap; }
+  .inbox-list-heading label { flex: 1; justify-content: space-between; }
+  .inbox-list-heading select { flex: 1; }
+  .inbox-item-actions .button { flex: 1 1 auto; }
+}

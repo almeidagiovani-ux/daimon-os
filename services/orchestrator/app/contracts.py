@@ -5,6 +5,9 @@ from typing import Any
 CATEGORIES = {"creation", "research", "analysis", "operations", "general"}
 DIFFICULTIES = {"low", "medium", "high"}
 RISKS = {"low", "medium", "high"}
+INBOX_CLASSIFICATIONS = {"urgent", "important", "noise"}
+INBOX_ITEM_TYPES = {"request_reply", "deadline", "payment", "lead", "notice", "other"}
+INBOX_STATES = {"new", "triaged", "awaiting_decision", "archived"}
 FORMATIONS = {"solo", "duo", "team", "council"}
 MEMORY_TYPES = {"person", "project", "preference", "decision", "fact"}
 
@@ -152,6 +155,58 @@ def validate_tool_execution(value: Any) -> dict[str, Any]:
         "commandId": text_value(data["commandId"], "commandId", 50),
         "parameters": parameters,
         "actor": text_value(data.get("actor", "Giovani"), "actor", 80, 2),
+    }
+
+
+def validate_inbox_input(value: Any) -> dict[str, str]:
+    data = object_value(value, "inbox item")
+    if set(data) - {"subject", "sender", "body"} or "body" not in data:
+        raise ContractError("inbox item precisa conter body e pode conter subject e sender.")
+    subject_value = data.get("subject", "")
+    sender_value = data.get("sender", "")
+    subject = "" if subject_value is None else text_value(subject_value, "subject", 240, 0)
+    sender = "" if sender_value is None else text_value(sender_value, "sender", 200, 0)
+    body_value = data.get("body")
+    if not isinstance(body_value, str) or not body_value.strip() or len(body_value) > 30000:
+        raise ContractError("body precisa conter de 1 a 30.000 caracteres.")
+    body = body_value
+    return {"subject": subject, "sender": sender, "body": body}
+
+
+def validate_inbox_triage(value: Any) -> dict[str, Any]:
+    data = object_value(value, "inbox triage")
+    classification = data.get("classification")
+    if not isinstance(classification, str) or classification not in INBOX_CLASSIFICATIONS:
+        raise ContractError("inbox triage.classification precisa ser urgent, important ou noise.")
+    item_type = data.get("itemType")
+    if not isinstance(item_type, str) or item_type not in INBOX_ITEM_TYPES:
+        raise ContractError("inbox triage.itemType não pertence ao contrato suportado.")
+    simulated = data.get("simulated")
+    if not isinstance(simulated, bool):
+        raise ContractError("inbox triage.simulated precisa ser booleano.")
+    confidence = number_value(data.get("confidence"), "inbox triage.confidence", 0, 1)
+    probabilities_value = object_value(data.get("probabilities", {}), "inbox triage.probabilities")
+    probabilities: dict[str, float] = {}
+    if set(probabilities_value) - INBOX_CLASSIFICATIONS:
+        raise ContractError("inbox triage.probabilities contém uma classe desconhecida.")
+    for key, probability in probabilities_value.items():
+        parsed = number_value(probability, "inbox probability", 0, 1)
+        probabilities[key] = parsed if parsed is not None else 0.0
+    provider = text_value(data.get("provider"), "inbox triage.provider", 80)
+    model_value = data.get("model")
+    model = None if model_value is None else text_value(model_value, "inbox triage.model", 120)
+    evidence = text_value(data.get("evidence"), "inbox triage.evidence", 600)
+    next_step = text_value(data.get("nextStep"), "inbox triage.nextStep", 400)
+    return {
+        "simulated": simulated,
+        "provider": provider,
+        "model": model,
+        "classification": classification,
+        "itemType": item_type,
+        "confidence": confidence,
+        "probabilities": probabilities,
+        "evidence": evidence,
+        "nextStep": next_step,
     }
 
 

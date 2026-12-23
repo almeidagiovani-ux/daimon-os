@@ -2,6 +2,10 @@ import type {
   ApprovalDecisionResult,
   ApprovalRequest,
   BudgetOverview,
+  InboxInput,
+  InboxItem,
+  InboxPage,
+  InboxScanResult,
   MemoryInput,
   MemoryRecord,
   ObjectiveBudget,
@@ -58,8 +62,37 @@ export function getOrchestratorHealth() {
   return requestJson<OrchestratorHealth>('/health')
 }
 
-export function triageObjective(objective: string) {
-  return requestJson<SystemOneDecision>('/triage', 'POST', { objective })
+export function triageObjective(objective: string, inboxItemId?: string) {
+  return requestJson<SystemOneDecision>('/triage', 'POST', { objective, ...(inboxItemId ? { inboxItemId } : {}) })
+}
+
+export function listInbox(state = 'all', classification = 'all', limit = 50, offset = 0) {
+  const params = new URLSearchParams({ state, classification, limit: String(limit), offset: String(offset) })
+  return requestJson<InboxPage>(`/inbox?${params.toString()}`)
+}
+
+export function getInboxItem(id: string) {
+  return requestJson<InboxItem>(`/inbox/${encodeURIComponent(id)}`)
+}
+
+export function createInboxItem(input: InboxInput) {
+  return requestJson<InboxItem>('/inbox', 'POST', input)
+}
+
+export function scanInboxFolder() {
+  return requestJson<InboxScanResult>('/inbox/scan', 'POST', {})
+}
+
+export function markInboxSeen(id: string) {
+  return requestJson<InboxItem>(`/inbox/${encodeURIComponent(id)}/seen`, 'POST', {})
+}
+
+export function archiveInboxItem(id: string) {
+  return requestJson<InboxItem>(`/inbox/${encodeURIComponent(id)}/archive`, 'POST', {})
+}
+
+export function markInboxImportant(id: string) {
+  return requestJson<InboxItem>(`/inbox/${encodeURIComponent(id)}/important`, 'POST', {})
 }
 
 export function createPlan(objective: string, triage: SystemOneDecision) {

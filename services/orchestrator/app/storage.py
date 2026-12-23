@@ -29,7 +29,16 @@ EVENT_LABELS = {
     "tool_approval_expired": "Aprovação de ferramenta expirada",
     "tool_executed": "Ferramenta executada",
     "tool_error": "Erro de ferramenta",
+    "inbox_item_received": "Item recebido na caixa de entrada",
+    "inbox_item_triaged": "Item triado na caixa de entrada",
+    "inbox_review_required": "Item aguarda decisão na caixa de entrada",
+    "inbox_item_archived": "Item arquivado na caixa de entrada",
+    "inbox_item_marked_important": "Item marcado como importante",
+    "inbox_item_promoted": "Item transformado em objetivo",
+    "inbox_error": "Erro na caixa de entrada",
 }
+
+INBOX_REVIEW_CONFIDENCE = 0.72
 
 
 class StoreError(Exception):
@@ -191,6 +200,42 @@ class LocalStore:
                     (timestamp(),),
                 )
                 connection.execute("PRAGMA user_version = 2")
+                current = 2
+            if current < 3:
+                connection.execute(
+                    """CREATE TABLE IF NOT EXISTS inbox_items (
+                        id TEXT PRIMARY KEY,
+                        source TEXT NOT NULL CHECK(source IN ('manual','local_folder')),
+                        channel TEXT NOT NULL,
+                        sender TEXT NOT NULL DEFAULT '',
+                        subject TEXT NOT NULL DEFAULT '',
+                        body TEXT NOT NULL,
+                        reference TEXT,
+                        source_hash TEXT,
+                        received_at TEXT NOT NULL,
+                        state TEXT NOT NULL CHECK(state IN ('new','triaged','awaiting_decision','archived')),
+                        classification TEXT CHECK(classification IS NULL OR classification IN ('urgent','important','noise')),
+                        item_type TEXT CHECK(item_type IS NULL OR item_type IN ('request_reply','deadline','payment','lead','notice','other')),
+                        confidence REAL CHECK(confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
+                        probabilities_json TEXT NOT NULL DEFAULT '{}',
+                        evidence TEXT,
+                        next_step TEXT,
+                        simulated INTEGER NOT NULL DEFAULT 0 CHECK(simulated IN (0,1)),
+                        is_new INTEGER NOT NULL DEFAULT 1 CHECK(is_new IN (0,1)),
+                        error_message TEXT,
+                        objective_id TEXT REFERENCES objectives(id),
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )"""
+                )
+                connection.execute("CREATE INDEX IF NOT EXISTS inbox_state_idx ON inbox_items(state, received_at DESC)")
+                connection.execute("CREATE INDEX IF NOT EXISTS inbox_classification_idx ON inbox_items(classification, received_at DESC)")
+                connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS inbox_source_hash_idx ON inbox_items(source_hash) WHERE source_hash IS NOT NULL")
+                connection.execute(
+                    "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(3, ?)",
+                    (timestamp(),),
+                )
+                connection.execute("PRAGMA user_version = 3")
 
     def _insert_event(
         self,
@@ -201,6 +246,12 @@ class LocalStore:
         objective_id: str | None = None,
         objective_text: str | None = None,
     ) -> None:
+        if objective_id is not None and objective_text is not None:
+            linked_inbox_item = connection.execute(
+                "SELECT 1 FROM inbox_items WHERE objective_id=? LIMIT 1", (objective_id,)
+            ).fetchone()
+            if linked_inbox_item is not None:
+                objective_text = None
         connection.execute(
             "INSERT INTO timeline_events(id,event_type,actor,summary,objective_id,objective_text,occurred_at) VALUES(?,?,?,?,?,?,?)",
             (uuid4().hex, event_type, actor[:120], summary[:1000], objective_id, objective_text, timestamp()),
@@ -695,7 +746,7 @@ class LocalStore:
             raise StoreConflict("Não foi possível registrar a decisão.")
         return result
 
-    def create_objective(self, objective: str) -> str:
+    def create_objective(self, objective: str, include_objective_text: bool = True) -> str:
         objective_id = uuid4().hex
         now = timestamp()
         with self._connection() as connection:
@@ -709,11 +760,11 @@ class LocalStore:
                 "Shell local",
                 "Objetivo recebido e salvo localmente.",
                 objective_id,
-                objective,
+                objective if include_objective_text else None,
             )
         return objective_id
 
-    def save_triage(self, objective_id: str, triage: dict[str, Any]) -> None:
+    def save_triage(self, objective_id: str, triage: dict[str, Any], include_objective_text: bool = True) -> None:
         with self._connection() as connection:
             row = connection.execute("SELECT objective FROM objectives WHERE id = ?", (objective_id,)).fetchone()
             if row is None:
@@ -732,7 +783,7 @@ class LocalStore:
                 f"System One · {triage.get('provider', 'unknown')} · {model}",
                 summary,
                 objective_id,
-                row["objective"],
+                row["objective"] if include_objective_text else None,
             )
 
     def save_plan(self, objective_id: str, plan: dict[str, Any], triage: dict[str, Any]) -> None:
@@ -761,7 +812,7 @@ class LocalStore:
                 row["objective"],
             )
 
-    def record_provider_error(self, objective_id: str, provider: str, error: str) -> None:
+    def record_provider_error(self, objective_id: str, provider: str, error: str, include_objective_text: bool = True) -> None:
         with self._connection() as connection:
             row = connection.execute("SELECT objective FROM objectives WHERE id = ?", (objective_id,)).fetchone()
             if row is None:
@@ -776,7 +827,7 @@ class LocalStore:
                 provider,
                 error,
                 objective_id,
-                row["objective"],
+                row["objective"] if include_objective_text else None,
             )
 
     def get_objective(self, objective_id: str) -> dict[str, Any] | None:
@@ -813,6 +864,202 @@ class LocalStore:
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }
+
+    def create_inbox_item(self, item: dict[str, Any], source_hash: str | None = None) -> tuple[dict[str, Any], bool]:
+        item_id = uuid4().hex
+        now = timestamp()
+        with self._connection() as connection:
+            if source_hash is not None:
+                existing = connection.execute("SELECT * FROM inbox_items WHERE source_hash=?", (source_hash,)).fetchone()
+                if existing is not None:
+                    return self._inbox_record(existing, include_body=True), False
+            connection.execute(
+                """INSERT INTO inbox_items(
+                    id,source,channel,sender,subject,body,reference,source_hash,received_at,state,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,'new',?,?)""",
+                (
+                    item_id,
+                    item["source"],
+                    item["channel"],
+                    item.get("sender", ""),
+                    item.get("subject", ""),
+                    item["body"],
+                    item.get("reference"),
+                    source_hash,
+                    item.get("receivedAt") or now,
+                    now,
+                    now,
+                ),
+            )
+            row = connection.execute("SELECT * FROM inbox_items WHERE id=?", (item_id,)).fetchone()
+            self._insert_event(
+                connection,
+                "inbox_item_received",
+                "Giovani" if item["source"] == "manual" else "Pasta de entrada local",
+                f"Item recebido pela fonte {item['source']} · {len(item['body'].encode('utf-8'))} bytes; conteúdo omitido do evento.",
+            )
+        return self._inbox_record(row, include_body=True), True
+
+    def record_inbox_triage(self, item_id: str, triage: dict[str, Any]) -> dict[str, Any]:
+        confidence = triage.get("confidence")
+        state = "triaged" if confidence is not None and confidence >= INBOX_REVIEW_CONFIDENCE else "awaiting_decision"
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM inbox_items WHERE id=?", (item_id,)).fetchone()
+            if row is None:
+                raise StoreNotFound("Item da caixa de entrada não encontrado.")
+            connection.execute(
+                """UPDATE inbox_items SET state=?,classification=?,item_type=?,confidence=?,probabilities_json=?,
+                    evidence=?,next_step=?,simulated=?,error_message=NULL,updated_at=? WHERE id=?""",
+                (
+                    state,
+                    triage["classification"],
+                    triage["itemType"],
+                    confidence,
+                    encode(triage.get("probabilities", {})),
+                    triage["evidence"],
+                    triage["nextStep"],
+                    1 if triage.get("simulated") else 0,
+                    timestamp(),
+                    item_id,
+                ),
+            )
+            event_type = "inbox_item_triaged" if state == "triaged" else "inbox_review_required"
+            confidence_label = "sem confiança calibrada" if confidence is None else f"confiança {round(float(confidence) * 100)}%"
+            self._insert_event(
+                connection,
+                event_type,
+                f"System One · {triage.get('provider', 'simulated')} · {triage.get('model') or 'fallback local'}",
+                f"Classificação {triage['classification']} · {confidence_label} · evidência e próximo passo salvos no item; conteúdo omitido.",
+            )
+            updated = connection.execute("SELECT * FROM inbox_items WHERE id=?", (item_id,)).fetchone()
+        return self._inbox_record(updated, include_body=True)
+
+    def record_inbox_error(self, item_id: str | None, actor: str, safe_message: str) -> None:
+        with self._connection() as connection:
+            if item_id is not None:
+                connection.execute(
+                    "UPDATE inbox_items SET state='awaiting_decision',error_message=?,evidence=?,next_step=?,updated_at=? WHERE id=?",
+                    (safe_message[:300], "A triagem automática falhou. Nenhuma ação foi tomada.", "Revise o item manualmente; ele não será arquivado automaticamente.", timestamp(), item_id),
+                )
+            self._insert_event(connection, "inbox_error", actor, f"Falha na operação local · {safe_message[:300]} · conteúdo omitido.")
+
+    def list_inbox_items(
+        self,
+        limit: int,
+        offset: int,
+        state: str | None = None,
+        classification: str | None = None,
+    ) -> dict[str, Any]:
+        clauses: list[str] = []
+        parameters: list[Any] = []
+        if state == "active":
+            clauses.append("state!='archived'")
+        elif state == "new":
+            clauses.append("is_new=1 AND state!='archived'")
+        elif state is not None:
+            clauses.append("state=?")
+            parameters.append(state)
+        if classification is not None:
+            clauses.append("classification=?")
+            parameters.append(classification)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        with self._connection() as connection:
+            total = connection.execute(f"SELECT COUNT(*) FROM inbox_items{where}", parameters).fetchone()[0]
+            rows = connection.execute(
+                f"""SELECT * FROM inbox_items{where}
+                    ORDER BY CASE classification WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 WHEN 'noise' THEN 2 ELSE 3 END,
+                        received_at DESC,rowid DESC LIMIT ? OFFSET ?""",
+                (*parameters, limit, offset),
+            ).fetchall()
+            new_count = connection.execute("SELECT COUNT(*) FROM inbox_items WHERE is_new=1 AND state!='archived'").fetchone()[0]
+        return {
+            "items": [self._inbox_record(row, include_body=False) for row in rows],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "newCount": new_count,
+        }
+
+    def get_inbox_item(self, item_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM inbox_items WHERE id=?", (item_id,)).fetchone()
+        return self._inbox_record(row, include_body=True) if row else None
+
+    def mark_inbox_seen(self, item_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            connection.execute("UPDATE inbox_items SET is_new=0,updated_at=? WHERE id=?", (timestamp(), item_id))
+            row = connection.execute("SELECT * FROM inbox_items WHERE id=?", (item_id,)).fetchone()
+        return self._inbox_record(row, include_body=True) if row else None
+
+    def archive_inbox_item(self, item_id: str, actor: str) -> dict[str, Any]:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM inbox_items WHERE id=?", (item_id,)).fetchone()
+            if row is None:
+                raise StoreNotFound("Item da caixa de entrada não encontrado.")
+            if row["state"] == "archived":
+                raise StoreConflict("O item já está arquivado ou foi transformado em objetivo.")
+            connection.execute("UPDATE inbox_items SET state='archived',is_new=0,updated_at=? WHERE id=?", (timestamp(), item_id))
+            self._insert_event(connection, "inbox_item_archived", actor, f"Item {item_id[:8]} arquivado manualmente; conteúdo omitido.")
+            updated = connection.execute("SELECT * FROM inbox_items WHERE id=?", (item_id,)).fetchone()
+        return self._inbox_record(updated, include_body=True)
+
+    def mark_inbox_important(self, item_id: str, actor: str) -> dict[str, Any]:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM inbox_items WHERE id=?", (item_id,)).fetchone()
+            if row is None:
+                raise StoreNotFound("Item da caixa de entrada não encontrado.")
+            if row["state"] == "archived":
+                raise StoreConflict("Um item arquivado não pode ser alterado.")
+            connection.execute(
+                "UPDATE inbox_items SET state='triaged',classification='important',is_new=0,evidence=?,next_step=?,error_message=NULL,updated_at=? WHERE id=?",
+                (f"Classificação confirmada por {actor}.", "Revisar o item e transformá-lo em objetivo se houver trabalho a fazer.", timestamp(), item_id),
+            )
+            self._insert_event(connection, "inbox_item_marked_important", actor, f"Item {item_id[:8]} marcado como importante por decisão humana; conteúdo omitido.")
+            updated = connection.execute("SELECT * FROM inbox_items WHERE id=?", (item_id,)).fetchone()
+        return self._inbox_record(updated, include_body=True)
+
+    def promote_inbox_item(self, item_id: str, objective_id: str) -> dict[str, Any]:
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM inbox_items WHERE id=?", (item_id,)).fetchone()
+            if row is None:
+                raise StoreNotFound("Item da caixa de entrada não encontrado.")
+            if row["state"] == "archived" or row["objective_id"] is not None:
+                raise StoreConflict("O item já foi arquivado ou transformado em objetivo.")
+            connection.execute(
+                "UPDATE inbox_items SET state='archived',is_new=0,objective_id=?,updated_at=? WHERE id=?",
+                (objective_id, timestamp(), item_id),
+            )
+            self._insert_event(connection, "inbox_item_promoted", "Giovani", f"Item {item_id[:8]} transformado no objetivo {objective_id[:8]}; conteúdo omitido.")
+            updated = connection.execute("SELECT * FROM inbox_items WHERE id=?", (item_id,)).fetchone()
+        return self._inbox_record(updated, include_body=True)
+
+    @staticmethod
+    def _inbox_record(row: sqlite3.Row, include_body: bool) -> dict[str, Any]:
+        result = {
+            "id": row["id"],
+            "source": row["source"],
+            "channel": row["channel"],
+            "sender": row["sender"],
+            "subject": row["subject"],
+            "reference": row["reference"],
+            "receivedAt": row["received_at"],
+            "state": row["state"],
+            "classification": row["classification"],
+            "itemType": row["item_type"],
+            "confidence": row["confidence"],
+            "probabilities": decode(row["probabilities_json"]),
+            "evidence": row["evidence"],
+            "nextStep": row["next_step"],
+            "simulated": bool(row["simulated"]),
+            "isNew": bool(row["is_new"]),
+            "errorMessage": row["error_message"],
+            "objectiveId": row["objective_id"],
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+        if include_body:
+            result["body"] = row["body"]
+        return result
 
     def list_events(self, limit: int, offset: int) -> dict[str, Any]:
         with self._connection() as connection:

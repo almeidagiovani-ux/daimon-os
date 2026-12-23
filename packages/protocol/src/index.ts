@@ -29,6 +29,9 @@ export type Difficulty = 'low' | 'medium' | 'high'
 
 export type RiskLevel = 'low' | 'medium' | 'high'
 export type MemoryType = 'person' | 'project' | 'preference' | 'decision' | 'fact'
+export type InboxClassification = 'urgent' | 'important' | 'noise'
+export type InboxItemState = 'new' | 'triaged' | 'awaiting_decision' | 'archived'
+export type InboxItemType = 'request_reply' | 'deadline' | 'payment' | 'lead' | 'notice' | 'other'
 
 export interface Page<T> {
   items: T[]
@@ -48,6 +51,48 @@ export interface MemoryRecord {
 }
 
 export type MemoryInput = Pick<MemoryRecord, 'type' | 'title' | 'content' | 'evidence'>
+
+export interface InboxItem {
+  id: string
+  source: 'manual' | 'local_folder'
+  channel: string
+  sender: string
+  subject: string
+  body?: string
+  reference: string | null
+  receivedAt: string
+  state: InboxItemState
+  classification: InboxClassification | null
+  itemType: InboxItemType | null
+  confidence: number | null
+  probabilities: Partial<Record<InboxClassification, number>>
+  evidence: string | null
+  nextStep: string | null
+  simulated: boolean
+  isNew: boolean
+  errorMessage: string | null
+  objectiveId: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface InboxPage extends Page<InboxItem> {
+  newCount: number
+  localFolder: string
+  acceptedExtensions: string[]
+}
+
+export interface InboxInput {
+  subject?: string
+  sender?: string
+  body: string
+}
+
+export interface InboxScanResult {
+  imported: number
+  duplicates: number
+  skipped: number
+}
 
 export interface PersistedObjective {
   id: string
@@ -318,6 +363,7 @@ export interface DaimonState {
   latestPlan: PlanResponse | null
   orchestratorHealth: OrchestratorHealth | null
   latestToolResult: ToolExecutionResult | null
+  inboxNewCount: number
   isSubmitting: boolean
   errorMessage: string | null
 }
