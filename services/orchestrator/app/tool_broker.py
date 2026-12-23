@@ -14,7 +14,7 @@ from itertools import islice
 from typing import Any, Callable
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
-from .contracts import ContractError, text_value
+from .contracts import ContractError, text_value, validate_tool_execution
 from .skill_manifest import ManifestError, SkillCommand, SkillManifest, SkillRegistry, validate_parameters
 from .storage import LocalStore
 
@@ -252,6 +252,22 @@ class ToolBroker:
         record["workspace"] = "Pasta de trabalho local configurada"
         return record
 
+    def validate_plan_call(self, raw_request: dict[str, Any]) -> dict[str, Any]:
+        """Validate a planned call without creating an approval or running a tool."""
+        self.registry.reload()
+        request = validate_tool_execution(raw_request)
+        skill = self.registry.get(request["skillId"])
+        if skill is None:
+            raise ContractError("A skill da tarefa não está instalada ou seu manifesto é inválido.")
+        command = skill.command(request["commandId"])
+        if command is None:
+            raise ContractError("O comando da tarefa não existe no manifesto instalado.")
+        try:
+            parameters = validate_parameters(command, request["parameters"])
+        except ManifestError as exc:
+            raise ContractError(str(exc)) from exc
+        return {"skillId": skill.id, "commandId": command.id, "parameters": parameters}
+
     @staticmethod
     def _audit(skill: SkillManifest, command: SkillCommand, parameters: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -265,7 +281,7 @@ class ToolBroker:
             "singleUse": True,
         }
 
-    def execute(self, request: dict[str, Any], actor: str) -> dict[str, Any]:
+    def execute(self, request: dict[str, Any], actor: str, execution_context: dict[str, str] | None = None) -> dict[str, Any]:
         self.registry.reload()
         skill_id = request["skillId"]
         command_id = request["commandId"]
@@ -273,11 +289,11 @@ class ToolBroker:
         parameter_summary = _parameter_summary(raw_parameters if isinstance(raw_parameters, dict) else {})
         skill = self.registry.get(skill_id)
         if skill is None:
-            self.store.record_tool_event("tool_error", actor, skill_id, command_id, parameter_summary, "Skill ausente ou com manifesto inválido; nenhum comando foi executado.")
+            self.store.record_tool_event("tool_error", actor, skill_id, command_id, parameter_summary, "Skill ausente ou com manifesto inválido; nenhum comando foi executado.", execution_context.get("objectiveId") if execution_context else None)
             raise ContractError("A skill solicitada não está instalada ou seu manifesto é inválido.")
         command = skill.command(command_id)
         if command is None:
-            self.store.record_tool_event("tool_error", actor, skill.id, command_id, parameter_summary, "Comando não declarado no manifesto; nenhum comando foi executado.")
+            self.store.record_tool_event("tool_error", actor, skill.id, command_id, parameter_summary, "Comando não declarado no manifesto; nenhum comando foi executado.", execution_context.get("objectiveId") if execution_context else None)
             raise ContractError("O comando não existe nesta skill.")
         try:
             parameters = validate_parameters(command, raw_parameters)
@@ -286,6 +302,7 @@ class ToolBroker:
                 "tool_error", actor, skill.id, command.id,
                 _parameter_summary(raw_parameters if isinstance(raw_parameters, dict) else {}),
                 "Solicitação recusada por parâmetros inválidos.",
+                execution_context.get("objectiveId") if execution_context else None,
             )
             raise ContractError(str(exc)) from exc
         audit = self._audit(skill, command, parameters)
@@ -314,14 +331,21 @@ class ToolBroker:
                 },
                 "toolAudit": audit,
             }
-            approval = self.store.create_tool_approval(description, command.risk, actor, action_payload, audit)
+            if execution_context is not None:
+                action_payload["executionContext"] = execution_context
+            approval = self.store.create_tool_approval(
+                description, command.risk, actor, action_payload, audit,
+                execution_context.get("objectiveId") if execution_context else None,
+            )
             return {"status": "approval_required", "approval": approval, "skillId": skill.id, "commandId": command.id}
-        return self._run(skill, command, parameters, actor, audit)
+        return self._run(skill, command, parameters, actor, audit, execution_context.get("objectiveId") if execution_context else None)
 
     def execute_approved(self, action_payload: Any, actor: str, approval_id: str) -> dict[str, Any]:
         self.registry.reload()
         if not isinstance(action_payload, dict) or action_payload.get("kind") != "tool_execution":
             return {"status": "error", "approvalId": approval_id, "message": "Pedido aprovado não contém uma execução de ferramenta reconhecida."}
+        execution_context = action_payload.get("executionContext")
+        objective_id = execution_context.get("objectiveId") if isinstance(execution_context, dict) and isinstance(execution_context.get("objectiveId"), str) else None
         request = action_payload.get("toolRequest")
         audit = action_payload.get("toolAudit")
         if not isinstance(request, dict) or not isinstance(audit, dict):
@@ -335,20 +359,20 @@ class ToolBroker:
             message = "O manifesto mudou desde a solicitação. O comando não foi executado."
             self.store.record_tool_event(
                 "tool_error", actor, str(audit.get("skillId", "skill")), str(audit.get("commandId", "command")),
-                str(audit.get("parameterSummary", "parâmetros omitidos")), message,
+                str(audit.get("parameterSummary", "parâmetros omitidos")), message, objective_id, approval_id,
             )
             return {"status": "error", "approvalId": approval_id, "message": message}
         if list(command.permissions) != audit.get("permissions") or command.risk != audit.get("risk"):
             message = "As permissões ou o risco do manifesto mudaram. O comando não foi executado."
-            self.store.record_tool_event("tool_error", actor, skill.id, command.id, str(audit.get("parameterSummary", "parâmetros omitidos")), message)
+            self.store.record_tool_event("tool_error", actor, skill.id, command.id, str(audit.get("parameterSummary", "parâmetros omitidos")), message, objective_id, approval_id)
             return {"status": "error", "approvalId": approval_id, "message": message}
         try:
             validated = validate_parameters(command, parameters)
         except ManifestError:
             message = "Os parâmetros aprovados deixaram de corresponder ao manifesto. O comando não foi executado."
-            self.store.record_tool_event("tool_error", actor, skill.id, command.id, str(audit.get("parameterSummary", "parâmetros omitidos")), message)
+            self.store.record_tool_event("tool_error", actor, skill.id, command.id, str(audit.get("parameterSummary", "parâmetros omitidos")), message, objective_id, approval_id)
             return {"status": "error", "approvalId": approval_id, "message": message}
-        result = self._run(skill, command, validated, actor, audit)
+        result = self._run(skill, command, validated, actor, audit, objective_id, approval_id)
         result["approvalId"] = approval_id
         return result
 
@@ -359,6 +383,8 @@ class ToolBroker:
         parameters: dict[str, Any],
         actor: str,
         audit: dict[str, Any],
+        objective_id: str | None = None,
+        approval_id: str | None = None,
     ) -> dict[str, Any]:
         try:
             if skill.id == "local-files":
@@ -377,12 +403,12 @@ class ToolBroker:
         except (ToolExecutionError, OSError, UnicodeError, ValueError) as exc:
             message = str(exc)[:400] if isinstance(exc, ToolExecutionError) else "A ferramenta encontrou um erro local."
             summary = f"Falha · {audit['skillName']} / {audit['commandName']} · parâmetros: {audit['parameterSummary']} · resultado: {message}"
-            self.store.record_tool_event("tool_error", actor, skill.id, command.id, audit["parameterSummary"], summary)
-            return {"status": "error", "skillId": skill.id, "commandId": command.id, "message": message}
+            event_id = self.store.record_tool_event("tool_error", actor, skill.id, command.id, audit["parameterSummary"], summary, objective_id, approval_id)
+            return {"status": "error", "skillId": skill.id, "commandId": command.id, "message": message, "timelineEventId": event_id}
         evidence = self._result_summary(command.id, result)
         summary = f"{audit['skillName']} / {audit['commandName']} · parâmetros: {audit['parameterSummary']} · resultado: {evidence}"
-        self.store.record_tool_event("tool_executed", actor, skill.id, command.id, audit["parameterSummary"], summary)
-        return {"status": "completed", "skillId": skill.id, "commandId": command.id, "result": result, "evidence": evidence}
+        event_id = self.store.record_tool_event("tool_executed", actor, skill.id, command.id, audit["parameterSummary"], summary, objective_id, approval_id)
+        return {"status": "completed", "skillId": skill.id, "commandId": command.id, "result": result, "evidence": evidence, "timelineEventId": event_id}
 
     def _resolve_workspace_path(self, relative_path: str) -> Path:
         if "\x00" in relative_path or Path(relative_path).is_absolute() or PureWindowsPath(relative_path).is_absolute() or PureWindowsPath(relative_path).drive:

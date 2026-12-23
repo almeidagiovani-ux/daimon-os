@@ -165,6 +165,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .provider-cost { display: block; margin-top: 7px; color: #9c967f; font-size: 7px; }
 .plan-summary { display: grid; gap: 5px; margin-top: 9px; padding: 8px; border: 1px solid #38362e; border-radius: 6px; background: rgba(255,255,255,.018); }
 .plan-summary > div { display: grid; gap: 4px; }.plan-summary strong { color: #d0c9b8; font-size: 8px; font-weight: 580; }.plan-summary span, .plan-summary small { color: #898475; font-size: 7px; line-height: 1.45; }
+.plan-summary .plan-execution-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 4px; }.plan-execution-controls > small { flex: 1 1 170px; color: #898475; font-size: 7px; line-height: 1.45; }
 
 .section-divider { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 25px 1px 12px; color: #827e71; font-size: 7px; font-weight: 650; letter-spacing: .15em; }.section-divider::after { order: 1; flex: 1; height: 1px; margin: 0 7px; background: #33322c; content: ""; }.section-divider > span:first-child { order: 0; }.section-divider > span:last-child { order: 2; color: #69665c; font-weight: 520; letter-spacing: .09em; }
 .middle-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); gap: 14px; align-items: start; }

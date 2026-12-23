@@ -1,8 +1,8 @@
 # Orquestrador local
 
-API Python local para classificar objetivos com System One, preparar um plano com System Two, persistir dados SQLite locais e fornecer respostas simuladas sem chaves. Esta versão usa exclusivamente a biblioteca padrão do Python: `http.server.ThreadingHTTPServer` oferece o endpoint local, `urllib.request` faz as chamadas HTTP externas e `sqlite3` gerencia o armazenamento. `pyproject.toml` registra explicitamente a ausência de pacotes de terceiros.
+API Python local para classificar objetivos com System One, preparar planos com System Two, executar tarefas governadas por skills, persistir dados SQLite e fornecer respostas simuladas sem chaves. O serviço usa a biblioteca padrão do Python: `http.server.ThreadingHTTPServer` oferece o endpoint local, `urllib.request` faz as chamadas HTTP externas e `sqlite3` gerencia o armazenamento. `pyproject.toml` registra explicitamente a ausência de pacotes de terceiros.
 
-Não há execução de ferramentas nem logs de corpo, caminho de requisição ou chave. Cada requisição real faz uma chamada HTTP, sem retries, com limite de tempo de 12 segundos e tamanho limitado de resposta. Memórias nunca são incluídas automaticamente nos prompts dos provedores.
+Ferramentas só são chamadas pelo broker e nunca são incluídas em retries silenciosos. Cada requisição real faz uma chamada HTTP, sem retries, com limite de tempo de 12 segundos e tamanho limitado de resposta. Memórias nunca são incluídas automaticamente nos prompts dos provedores.
 
 ## Configuração
 
@@ -26,6 +26,8 @@ As variáveis são lidas do `.env` na raiz do repositório e do ambiente do proc
 | `DAIMON_INBOX_DIR` | `<DAIMON_DATA_DIR>/inbox` | Pasta local observada para arquivos de entrada; pode ser caminho relativo ao diretório de dados ou caminho absoluto |
 | `DAIMON_ENV_FILE` | `.env` na raiz | Caminho explícito do arquivo local de variáveis |
 | `DAIMON_ALLOW_EXTERNAL_DATA_DIR` | vazio | Somente o launcher desktop define `1` para permitir dados fora do repositório |
+| `DAIMON_MAX_EXECUTABLE_TASKS_PER_PLAN` | `4` | Máximo de tarefas com chamada de skill processadas por plano, entre 0 e 100 |
+| `DAIMON_MAX_TOOL_CALLS_PER_OBJECTIVE` | `8` | Máximo de chamadas de ferramenta iniciadas por objetivo, entre 0 e 1.000 |
 
 O banco padrão é `data/daimon.sqlite3`, ignorado pelo Git junto com arquivos WAL e SHM. SQLite não cifra o arquivo. A proteção do dispositivo e do volume é responsabilidade do ambiente local.
 
@@ -36,6 +38,8 @@ No modo navegador, `.env.example` e `.env` ficam na raiz, e `.env` está ignorad
 ## Skills e broker
 
 Os manifestos ficam em `skills/<nome>/skill.json`. `GET /skills` lista apenas skills válidas e informa erros de manifesto. `POST /tools/execute` recebe `skillId`, `commandId`, `parameters` tipados e `actor`; o broker valida a chamada antes de qualquer efeito. `GET /approvals` e as rotas existentes de decisão administram pedidos de ferramenta como `external_action`. Aprovar consome a autorização uma única vez e revalida o hash e as permissões do manifesto.
+
+O System Two recebe os manifestos instalados sem segredos nem memórias. Cada tarefa do plano pode omitir `tool` e continuar manual, ou trazer `{ "skillId": "...", "commandId": "...", "parameters": { ... } }`. Antes de salvar o plano, os IDs e parâmetros são verificados contra o manifesto atual. `POST /objectives/{id}/execution` inicia o executor sequencial, `GET /objectives/{id}/execution` lê o progresso persistido, e `GET /objectives` inclui `planExecution` em cada registro. O executor marca tarefas manuais sem declarar que foram realizadas, pausa em aprovação, retoma após liberação única e interrompe a fila após recusa, falha ou limite atingido. Se o processo reiniciar durante uma chamada, o resultado fica como falha incerta e não há repetição automática.
 
 `DAIMON_TOOL_PERMISSIONS` é uma lista separada por vírgulas. O padrão é `read_files`. Permissões ausentes, risco alto e comandos com `requiresApproval` criam pedidos em vez de executar. A pasta de trabalho é `<DAIMON_DATA_DIR>/workspace` ou o caminho de `DAIMON_WORKSPACE_DIR`. Leitura tem limite de 64 KiB e escrita, sempre aprovada, 32 KiB. A skill `public-web` só faz GET HTTP(S) público, sem login, cookies, formulários ou ações de escrita. A linha do tempo registra ator, skill, comando, parâmetros resumidos sem conteúdo e resultado.
 
@@ -67,6 +71,7 @@ services/orchestrator/.venv/Scripts/python.exe services/orchestrator/server.py
 - `POST /triage` recebe `{"objective":"..."}`, registra o objetivo e retorna um `objectiveId`, categoria, dificuldade, risco, confiança quando disponível, probabilidades `noul` e recomendações.
 - `POST /plan/prepare` valida a triagem persistida sem aceitar alterações do cliente, calcula a estimativa antes da chamada e responde `ready` ou `approval_required`. Custo real sem tarifa configurada fica desconhecido e pede aprovação. Triagem de risco alto também abre aprovação.
 - `POST /plan` recebe `objectiveId` e `estimateId` emitidos pela preparação, revalida os limites antes da chamada, e só então gera o plano. A resposta não autoriza execução de ferramentas.
+- `POST /objectives/{id}/execution` processa tarefas na ordem por ação explícita da shell. `GET /objectives/{id}/execution` consulta estados, ator, evidência resumida, aprovação pendente e referência de evento por tarefa. Limites de skill por plano e chamadas por objetivo são declarados no ambiente.
 - `GET /budget` e `PUT /budget` consultam e editam limites padrão e diário. `GET /objectives/{id}/budget` e `PUT /objectives/{id}/budget` leem ou definem o limite de um objetivo.
 - `GET /approvals?status=pending|approved|rejected|expired|all` lista pedidos persistidos. `GET /approvals/{id}` lê um pedido. `POST /approvals/{id}/approve` e `/reject` registram decisão e horário. Aprovar libera apenas a próxima geração de plano daquele pedido, uma vez. Nenhuma ferramenta externa é executada.
 - `GET /objectives` e `GET /objectives/{id}` leem os objetivos, triagens e planos persistidos.
@@ -85,4 +90,4 @@ Timeouts, erros HTTP e payloads inválidos viram mensagens curtas sem ecoar corp
 services/orchestrator/.venv/Scripts/python.exe services/orchestrator/tests/test_api.py -q
 ```
 
-Os testes usam funções mockadas e cobrem fallback, triagem TypeSafe, plano OpenRouter, CRUD de memória, eventos imutáveis, persistência após reinicializar a camada de serviço, isolamento de memória, entradas inválidas, erro sanitizado, migração da caixa de entrada, deduplicação por hash, preservação dos arquivos, revisão por baixa confiança, arquivamento e conversão em objetivo. Nenhum teste chama a rede.
+Os testes usam funções mockadas e cobrem fallback, triagem TypeSafe, plano OpenRouter com chamada tipada de skill, execução sequencial, pausa e retomada de aprovação de uso único, recusa, falha sem retry, tarefas manuais, limites por plano e objetivo, reinício sem reexecução e eventos por tarefa. Também cobrem CRUD de memória, eventos imutáveis, isolamento de memória, erros sanitizados, migração e deduplicação da caixa de entrada. Nenhum teste chama a rede.

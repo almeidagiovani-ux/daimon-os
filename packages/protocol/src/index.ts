@@ -11,6 +11,8 @@ export type TaskStatus =
   | 'running'
   | 'waiting_approval'
   | 'completed'
+  | 'manual'
+  | 'failed'
   | 'rejected'
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired'
@@ -100,6 +102,7 @@ export interface PersistedObjective {
   status: 'received' | 'triaged' | 'planned' | 'error'
   triage: SystemOneDecision | null
   plan: PlanResponse | null
+  planExecution?: PlanExecution | null
   planState: 'not_started' | 'ready' | 'pending_approval' | 'running' | 'completed' | 'failed' | 'rejected' | 'expired'
   budgetLimitUsd: number | null
   estimatedCostUsd: number | null
@@ -134,6 +137,8 @@ export interface Task {
   estimatedCostUsd: number | null
   decision?: SystemOneDecision
   nextStep?: string
+  planObjectiveId?: string
+  approvalId?: string | null
 }
 
 export interface ApprovalRequest {
@@ -207,6 +212,10 @@ export interface SkillsCatalog {
   errors: Array<{ manifest: string; message: string }>
   allowedPermissions: ToolPermission[]
   workspace: string
+  executionLimits?: {
+    maxExecutableTasksPerPlan: number
+    maxToolCallsPerObjective: number
+  }
 }
 
 export interface ToolExecutionResult {
@@ -270,6 +279,7 @@ export interface ApprovalDecisionResult {
   approval: ApprovalRequest
   plan: PlanResponse | null
   toolResult?: ToolExecutionResult | null
+  execution?: PlanExecution | null
 }
 
 export interface SystemOneRecommendation {
@@ -302,6 +312,43 @@ export interface PlanTask {
   title: string
   assignee: string
   nextStep: string
+  tool?: PlanSkillCall
+}
+
+export interface PlanSkillCall {
+  skillId: string
+  commandId: string
+  parameters: Record<string, unknown>
+}
+
+export type PlanTaskExecutionStatus = 'pending' | 'executing' | 'awaiting_approval' | 'completed' | 'manual' | 'rejected' | 'failed'
+
+export interface PlanTaskExecution extends PlanTask {
+  status: PlanTaskExecutionStatus
+  position: number
+  startedAt: string | null
+  finishedAt: string | null
+  actor: string | null
+  evidence: string | null
+  timelineEventId: string | null
+  approvalId: string | null
+  callCount: number
+}
+
+export interface PlanExecution {
+  objectiveId: string
+  status: 'not_started' | 'running' | 'awaiting_approval' | 'completed' | 'stopped' | 'limit_reached'
+  actor: string | null
+  startedAt: string | null
+  updatedAt: string | null
+  stopReason: string | null
+  toolCalls: number
+  skillTasksStarted: number
+  limits: {
+    maxExecutableTasksPerPlan: number
+    maxToolCallsPerObjective: number
+  }
+  tasks: PlanTaskExecution[]
 }
 
 export interface PlanResponse {
@@ -365,5 +412,6 @@ export interface DaimonState {
   latestToolResult: ToolExecutionResult | null
   inboxNewCount: number
   isSubmitting: boolean
+  isExecutingPlan: boolean
   errorMessage: string | null
 }

@@ -70,7 +70,7 @@ class StubGateway:
     def triage(self, _objective: str) -> dict[str, Any]:
         return response_for_triage(risk=self.risk, confidence=0.82, provider="mock-system-one", model="mock-triage")
 
-    def plan(self, _objective: str, _triage: dict[str, Any]) -> dict[str, Any]:
+    def plan(self, _objective: str, _triage: dict[str, Any], _skills: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         self.plan_calls += 1
         return {
             "simulated": True,
@@ -180,6 +180,18 @@ class OrchestratorTests(unittest.TestCase):
             configured = Settings.from_env(project_root)
         self.assertEqual(configured.database_path, (project_root / "local-store" / "daimon.sqlite3").resolve())
 
+    def test_plan_execution_limits_are_configurable_and_bounded(self) -> None:
+        with patch.dict(os.environ, {
+            "DAIMON_MAX_EXECUTABLE_TASKS_PER_PLAN": "3",
+            "DAIMON_MAX_TOOL_CALLS_PER_OBJECTIVE": "12",
+        }, clear=False):
+            configured = Settings.from_env(Path(self.temporary.name))
+        self.assertEqual(configured.max_executable_tasks_per_plan, 3)
+        self.assertEqual(configured.max_tool_calls_per_objective, 12)
+        with patch.dict(os.environ, {"DAIMON_MAX_TOOL_CALLS_PER_OBJECTIVE": "1001"}, clear=False):
+            with self.assertRaisesRegex(ValueError, "entre 0 e 1000"):
+                Settings.from_env(Path(self.temporary.name))
+
     def test_triage_and_plan_fall_back_honestly_without_keys(self) -> None:
         calls: list[str] = []
         gateway = ProviderGateway(settings(), post_json=lambda *args: calls.append(args[0]))
@@ -262,11 +274,13 @@ class OrchestratorTests(unittest.TestCase):
             self.assertEqual(url, "https://openrouter.ai/api/v1/chat/completions")
             self.assertEqual(payload["model"], "test/model")
             self.assertLessEqual(payload["max_tokens"], 500)
+            prompt = json.loads(payload["messages"][1]["content"])
+            self.assertIn("local-files", {skill["id"] for skill in prompt["availableSkills"]})
             return 200, {
                 "model": "test/model-revision",
                 "choices": [{"message": {"content": json.dumps({
                     "summary": "Plano para revisão.",
-                    "tasks": [{"id": "review", "title": "Revisar o escopo", "assignee": "Revisão", "nextStep": "Listar os riscos."}],
+                    "tasks": [{"id": "inspect", "title": "Listar os arquivos de trabalho", "assignee": "Pesquisa", "nextStep": "Examinar nomes e tipos.", "tool": {"skillId": "local-files", "commandId": "list_directory", "parameters": {"relativePath": ""}}}],
                     "nextSteps": ["Conferir riscos", "Aguardar aprovação"],
                     "provider": "injected-value-is-ignored",
                     "simulated": True,
@@ -295,6 +309,7 @@ class OrchestratorTests(unittest.TestCase):
         self.assertAlmostEqual(payload["providerCost"], 0.0004)
         self.assertEqual(payload["costUnit"], "OpenRouter credits")
         self.assertEqual(payload["usage"]["prompt_tokens"], 40)
+        self.assertEqual(payload["tasks"][0]["tool"]["commandId"], "list_directory")
         self.assertEqual(calls, 1)
 
     def test_provider_error_is_sanitized_and_does_not_echo_body(self) -> None:
@@ -803,10 +818,10 @@ class OrchestratorTests(unittest.TestCase):
         connection = sqlite3.connect(self.database_path)
         try:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            migration_count = connection.execute("SELECT COUNT(*) FROM schema_migrations WHERE version=3").fetchone()[0]
+            migration_count = connection.execute("SELECT COUNT(*) FROM schema_migrations WHERE version=4").fetchone()[0]
         finally:
             connection.close()
-        self.assertEqual(version, 3)
+        self.assertEqual(version, 4)
         self.assertEqual(migration_count, 1)
         self.assertEqual(before["objective"], after["objective"])
 
@@ -977,6 +992,181 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(triage["confidence"], 0.86)
         self.assertEqual(len(sent_state["message_excerpt"]), 6000)
         self.assertNotIn("memories", captured[0])
+
+    def _save_execution_plan(self, orchestrator: Orchestrator, tasks: list[dict[str, Any]], objective: str = "Executar plano com evidência") -> str:
+        objective_id = self.store.create_objective(objective)
+        triage = response_for_triage(objectiveId=objective_id)
+        self.store.save_triage(objective_id, triage)
+        plan = orchestrator._validate_generated_plan({
+            "simulated": True,
+            "provider": "fixture",
+            "model": None,
+            "costUsd": None,
+            "providerCost": None,
+            "costUnit": None,
+            "usage": {},
+            "summary": "Plano fixture validado contra manifestos locais.",
+            "tasks": tasks,
+            "nextSteps": ["Revisar a evidência"],
+        })
+        plan["objectiveId"] = objective_id
+        plan["estimatedCostUsd"] = 0.0
+        plan["estimateBasis"] = "Fixture sem chamada de provedor."
+        self.store.save_plan(objective_id, plan, triage)
+        return objective_id
+
+    @staticmethod
+    def _skill_task(task_id: str, command_id: str = "list_directory", parameters: dict[str, Any] | None = None) -> dict[str, Any]:
+        return {
+            "id": task_id,
+            "title": f"Executar {task_id}",
+            "assignee": "Pesquisa",
+            "nextStep": "Registrar evidência local.",
+            "tool": {"skillId": "local-files", "commandId": command_id, "parameters": parameters or {"relativePath": ""}},
+        }
+
+    @staticmethod
+    def _manual_task(task_id: str) -> dict[str, Any]:
+        return {"id": task_id, "title": "Revisar resultados", "assignee": "Revisão", "nextStep": "Fazer revisão humana."}
+
+    def test_plan_executor_runs_skill_then_marks_manual_task_honestly(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        orchestrator = self.make_orchestrator(settings(workspace_dir=workspace), StubGateway())
+        objective_id = self._save_execution_plan(orchestrator, [self._skill_task("list"), self._manual_task("review")])
+
+        status, execution = orchestrator.handle("POST", f"/objectives/{objective_id}/execution", {"actor": "Giovani"})
+
+        self.assertEqual(status, 200)
+        self.assertEqual(execution["status"], "completed")
+        self.assertEqual([task["status"] for task in execution["tasks"]], ["completed", "manual"])
+        self.assertEqual(execution["skillTasksStarted"], 1)
+        self.assertEqual(execution["toolCalls"], 1)
+        self.assertEqual(execution["limits"]["maxExecutableTasksPerPlan"], 4)
+        self.assertIn("itens listados", execution["tasks"][0]["evidence"])
+        self.assertIn("Nenhuma ferramenta foi executada", execution["tasks"][1]["evidence"])
+        self.assertTrue(all(task["timelineEventId"] for task in execution["tasks"]))
+        event_types = {event["eventType"] for event in orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]}
+        self.assertTrue({"tool_executed", "plan_task_completed", "plan_task_manual", "plan_execution_completed"}.issubset(event_types))
+
+    def test_generated_plan_rejects_skill_call_outside_installed_manifest(self) -> None:
+        orchestrator = self.make_orchestrator(gateway=StubGateway())
+        with self.assertRaisesRegex(ProviderError, "chamada de skill inválida"):
+            orchestrator._validate_generated_plan({
+                "summary": "Plano inválido.",
+                "tasks": [{
+                    "id": "unknown",
+                    "title": "Executar ferramenta desconhecida",
+                    "assignee": "Pesquisa",
+                    "nextStep": "Não deve ser executada.",
+                    "tool": {"skillId": "missing-skill", "commandId": "run", "parameters": {}},
+                }],
+                "nextSteps": ["Revisar"],
+            })
+
+    def test_plan_task_pauses_for_approval_resumes_once_and_survives_restart(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        workspace.mkdir()
+        config = settings(workspace_dir=workspace)
+        orchestrator = self.make_orchestrator(config, StubGateway())
+        objective_id = self._save_execution_plan(orchestrator, [
+            self._skill_task("write", "write_text", {"relativePath": "approved.txt", "content": "approved once"}),
+            self._manual_task("review"),
+        ])
+
+        _status, paused = orchestrator.handle("POST", f"/objectives/{objective_id}/execution", {"actor": "Giovani"})
+        self.assertEqual(paused["status"], "awaiting_approval")
+        self.assertEqual(paused["tasks"][0]["status"], "awaiting_approval")
+        approval_id = paused["tasks"][0]["approvalId"]
+        approval = orchestrator.store.get_approval(approval_id)
+        self.assertEqual(approval["objectiveId"], objective_id)
+
+        status, decision = orchestrator.handle("POST", f"/approvals/{approval_id}/approve", {"decidedBy": "Giovani"})
+
+        self.assertEqual(status, 200)
+        self.assertEqual(decision["toolResult"]["status"], "completed")
+        self.assertEqual(decision["execution"]["status"], "completed")
+        self.assertEqual((workspace / "approved.txt").read_text(encoding="utf-8"), "approved once")
+        self.assertEqual(decision["execution"]["tasks"][0]["callCount"], 1)
+
+        restarted = Orchestrator(config, StubGateway(), store=self.store)
+        _status, after_restart = restarted.handle("POST", f"/objectives/{objective_id}/execution", {"actor": "Giovani"})
+        events = restarted.handle("GET", "/timeline?limit=100")[1]["items"]
+        self.assertEqual(after_restart["status"], "completed")
+        self.assertEqual(sum(event["eventType"] == "tool_executed" for event in events), 1)
+
+    def test_rejected_task_approval_stops_the_plan_in_order(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        workspace.mkdir()
+        orchestrator = self.make_orchestrator(settings(workspace_dir=workspace), StubGateway())
+        objective_id = self._save_execution_plan(orchestrator, [
+            self._skill_task("write", "write_text", {"relativePath": "rejected.txt", "content": "must not run"}),
+            self._manual_task("later"),
+        ])
+        _, paused = orchestrator.handle("POST", f"/objectives/{objective_id}/execution", {"actor": "Giovani"})
+
+        status, decision = orchestrator.handle("POST", f"/approvals/{paused['tasks'][0]['approvalId']}/reject", {"decidedBy": "Giovani", "reason": "Não autorizado."})
+
+        self.assertEqual(status, 200)
+        self.assertEqual(decision["execution"]["status"], "stopped")
+        self.assertEqual([task["status"] for task in decision["execution"]["tasks"]], ["rejected", "pending"])
+        self.assertFalse((workspace / "rejected.txt").exists())
+        event_types = {event["eventType"] for event in orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]}
+        self.assertIn("plan_task_rejected", event_types)
+
+    def test_tool_error_fails_task_without_silent_retry(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        workspace.mkdir()
+        orchestrator = self.make_orchestrator(settings(workspace_dir=workspace), StubGateway())
+        objective_id = self._save_execution_plan(orchestrator, [self._skill_task("missing", "read_text", {"relativePath": "missing.txt"})])
+
+        _, failed = orchestrator.handle("POST", f"/objectives/{objective_id}/execution", {"actor": "Giovani"})
+        _, repeated = orchestrator.handle("POST", f"/objectives/{objective_id}/execution", {"actor": "Giovani"})
+        events = orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]
+
+        self.assertEqual(failed["status"], "stopped")
+        self.assertEqual(failed["tasks"][0]["status"], "failed")
+        self.assertEqual(failed["tasks"][0]["callCount"], 1)
+        self.assertEqual(repeated["tasks"][0]["callCount"], 1)
+        self.assertEqual(sum(event["eventType"] == "tool_error" for event in events), 1)
+
+    def test_objective_tool_call_limit_stops_before_next_task(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        orchestrator = self.make_orchestrator(settings(workspace_dir=workspace, max_tool_calls_per_objective=1), StubGateway())
+        objective_id = self._save_execution_plan(orchestrator, [self._skill_task("first"), self._skill_task("second")])
+
+        _, execution = orchestrator.handle("POST", f"/objectives/{objective_id}/execution", {"actor": "Giovani"})
+
+        self.assertEqual(execution["status"], "limit_reached")
+        self.assertEqual([task["status"] for task in execution["tasks"]], ["completed", "pending"])
+        self.assertIn("1 chamadas de ferramenta", execution["stopReason"])
+
+    def test_plan_skill_task_limit_stops_before_excess_task(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        orchestrator = self.make_orchestrator(settings(workspace_dir=workspace, max_executable_tasks_per_plan=1), StubGateway())
+        objective_id = self._save_execution_plan(orchestrator, [self._skill_task("first"), self._skill_task("second")])
+
+        _, execution = orchestrator.handle("POST", f"/objectives/{objective_id}/execution", {"actor": "Giovani"})
+
+        self.assertEqual(execution["status"], "limit_reached")
+        self.assertEqual([task["status"] for task in execution["tasks"]], ["completed", "pending"])
+        self.assertIn("1 tarefas com skill", execution["stopReason"])
+
+    def test_restart_marks_inflight_task_uncertain_and_never_reexecutes(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        config = settings(workspace_dir=workspace)
+        orchestrator = self.make_orchestrator(config, StubGateway())
+        objective_id = self._save_execution_plan(orchestrator, [self._skill_task("running")])
+        orchestrator.store.ensure_plan_execution(objective_id)
+        orchestrator.store.claim_next_plan_task(objective_id, "Giovani")
+
+        restarted = Orchestrator(config, StubGateway(), store=self.store)
+        _, execution = restarted.handle("POST", f"/objectives/{objective_id}/execution", {"actor": "Giovani"})
+        events = restarted.handle("GET", "/timeline?limit=100")[1]["items"]
+
+        self.assertEqual(execution["status"], "stopped")
+        self.assertEqual(execution["tasks"][0]["status"], "failed")
+        self.assertIn("sem retry automático", execution["tasks"][0]["evidence"])
+        self.assertFalse(any(event["eventType"] == "tool_executed" for event in events))
 
 
 if __name__ == "__main__":

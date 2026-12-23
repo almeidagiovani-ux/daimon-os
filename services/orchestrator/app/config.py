@@ -28,6 +28,19 @@ def _nonnegative_float(name: str, default: float) -> float:
     return default if value is None else value
 
 
+def _bounded_integer(name: str, default: int, maximum: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} deve ser um inteiro entre 0 e {maximum}.") from exc
+    if not 0 <= value <= maximum:
+        raise ValueError(f"{name} deve ser um inteiro entre 0 e {maximum}.")
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
     system_one_provider: str = "typesafe"
@@ -46,6 +59,8 @@ class Settings:
     workspace_dir: Path | None = None
     inbox_dir: Path | None = None
     tool_permissions: tuple[str, ...] = ("read_files",)
+    max_executable_tasks_per_plan: int = 4
+    max_tool_calls_per_objective: int = 8
 
     @classmethod
     def from_env(cls, project_root: Path = PROJECT_ROOT) -> "Settings":
@@ -106,6 +121,8 @@ class Settings:
             workspace_dir=workspace_dir,
             inbox_dir=inbox_dir,
             tool_permissions=permission_values,
+            max_executable_tasks_per_plan=_bounded_integer("DAIMON_MAX_EXECUTABLE_TASKS_PER_PLAN", 4, 100),
+            max_tool_calls_per_objective=_bounded_integer("DAIMON_MAX_TOOL_CALLS_PER_OBJECTIVE", 8, 1000),
         )
 
     @property

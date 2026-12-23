@@ -5,6 +5,7 @@ import type {
   BudgetOverview,
   DaimonState,
   MemoryInput,
+  PlanExecution,
   PersistedObjective,
   PlanPreparation,
   PlanResponse,
@@ -19,6 +20,7 @@ import {
   decideApproval as decideLocalApproval,
   deleteMemory as deleteLocalMemory,
   executePlan,
+  executePlanTasks as executeLocalPlanTasks,
   getBudget,
   listInbox,
   getObjectiveBudget,
@@ -62,6 +64,7 @@ interface DaimonActions {
   updateObjectiveLimit: (objectiveId: string, limitUsd: number) => Promise<void>
   selectObjectiveBudget: (objectiveId: string) => Promise<void>
   submitObjective: (objective: string, inboxItemId?: string) => Promise<boolean>
+  executePlanTasks: (objectiveId: string) => Promise<void>
   resolveApproval: (id: string, status: Exclude<ApprovalStatus, 'pending' | 'expired'>, reason?: string) => Promise<void>
   setLatestToolResult: (result: ToolExecutionResult | null) => void
   setInboxNewCount: (count: number) => void
@@ -75,17 +78,31 @@ function agentNameForRole(role: string) {
 }
 
 function taskRows(objectives: PersistedObjective[]): Task[] {
-  return objectives.flatMap((record) => (record.plan?.tasks ?? []).map((plannedTask, index) => ({
-    id: `${record.id}-${plannedTask.id || index}`,
-    objective: plannedTask.title,
-    assignees: [agentNameForRole(plannedTask.assignee)],
-    status: record.triage?.risk === 'high' ? 'waiting_approval' as const : 'queued' as const,
-    evidence: `${record.plan?.simulated ? 'Plano simulado' : `Plano recebido de ${record.plan?.provider ?? 'provedor'}`}. Nenhuma ferramenta foi executada.`,
-    createdAt: record.updatedAt,
-    estimatedCostUsd: record.plan?.estimatedCostUsd ?? null,
-    decision: record.triage ?? undefined,
-    nextStep: plannedTask.nextStep,
-  }))).slice(0, 18)
+  return objectives.flatMap((record) => (record.plan?.tasks ?? []).map((plannedTask, index) => {
+    const execution = record.planExecution?.tasks.find((item) => item.id === plannedTask.id)
+    const status: Task['status'] = execution?.status === 'completed' ? 'completed'
+      : execution?.status === 'manual' ? 'manual'
+        : execution?.status === 'executing' ? 'running'
+          : execution?.status === 'awaiting_approval' ? 'waiting_approval'
+            : execution?.status === 'rejected' ? 'rejected'
+              : execution?.status === 'failed' ? 'failed' : 'queued'
+    const plannedEvidence = plannedTask.tool
+      ? `Skill ${plannedTask.tool.skillId} / ${plannedTask.tool.commandId} declarada. Ainda não executada.`
+      : 'Tarefa manual/de raciocínio. Nenhuma ferramenta foi chamada.'
+    return {
+      id: `${record.id}-${plannedTask.id || index}`,
+      objective: plannedTask.title,
+      assignees: [agentNameForRole(plannedTask.assignee)],
+      status,
+      evidence: execution?.evidence ?? plannedEvidence,
+      createdAt: execution?.startedAt ?? record.updatedAt,
+      estimatedCostUsd: record.plan?.estimatedCostUsd ?? null,
+      decision: record.triage ?? undefined,
+      nextStep: plannedTask.nextStep,
+      planObjectiveId: record.id,
+      approvalId: execution?.approvalId,
+    }
+  })).slice(0, 18)
 }
 
 function isPreparation(value: PlanResponse | PlanPreparation): value is PlanPreparation {
@@ -130,6 +147,7 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
   latestToolResult: null,
   inboxNewCount: 0,
   isSubmitting: false,
+  isExecutingPlan: false,
   errorMessage: null,
 
   setPresence: (presence) => set({ presence }),
@@ -273,6 +291,24 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
     }
   },
 
+  executePlanTasks: async (objectiveId) => {
+    if (get().isExecutingPlan) return
+    set({ isExecutingPlan: true, errorMessage: null, presence: 'working' })
+    try {
+      const execution: PlanExecution = await executeLocalPlanTasks(objectiveId)
+      await get().refreshWorkspace()
+      if (execution.status === 'awaiting_approval') set({ presence: 'awaiting_approval' })
+      else if (execution.status === 'running') set({ presence: 'working' })
+      else set({ presence: 'listening' })
+    } catch (error) {
+      set({ errorMessage: error instanceof Error ? error.message : 'Não foi possível executar as tarefas do plano.' })
+      await get().refreshWorkspace()
+      set({ presence: 'listening' })
+    } finally {
+      set({ isExecutingPlan: false })
+    }
+  },
+
   resolveApproval: async (id, status, reason) => {
     try {
       const result = await decideLocalApproval(id, status === 'approved' ? 'approve' : 'reject', reason)
@@ -284,6 +320,8 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
       }))
       await get().refreshWorkspace()
       if (result.plan) set({ latestPlan: result.plan, presence: 'working' })
+      else if (result.execution?.status === 'awaiting_approval') set({ presence: 'awaiting_approval' })
+      else if (result.execution?.status === 'running') set({ presence: 'working' })
       else set({ presence: 'listening' })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Não foi possível registrar a decisão.'

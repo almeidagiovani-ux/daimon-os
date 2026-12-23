@@ -11,6 +11,7 @@ import type {
   ObjectiveBudget,
   OrchestratorHealth,
   Page,
+  PlanExecution,
   PlanPreparation,
   PlanResponse,
   PersistedObjective,
@@ -24,9 +25,9 @@ import type {
 const baseUrl = (import.meta.env.VITE_ORCHESTRATOR_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '')
 const requestTimeoutMs = 20_000
 
-async function requestJson<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+async function requestJson<T>(path: string, method = 'GET', body?: unknown, timeoutMs = requestTimeoutMs): Promise<T> {
   const controller = new AbortController()
-  const timeout = window.setTimeout(() => controller.abort(), requestTimeoutMs)
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
   try {
     const response = await fetch(`${baseUrl}${path}`, {
       method,
@@ -101,6 +102,10 @@ export function createPlan(objective: string, triage: SystemOneDecision) {
 
 export function executePlan(objectiveId: string, estimateId: string) {
   return requestJson<PlanResponse | PlanPreparation>('/plan', 'POST', { objectiveId, estimateId })
+}
+
+export function executePlanTasks(objectiveId: string, actor = 'Giovani') {
+  return requestJson<PlanExecution>(`/objectives/${encodeURIComponent(objectiveId)}/execution`, 'POST', { actor }, 60_000)
 }
 
 export function getBudget() {

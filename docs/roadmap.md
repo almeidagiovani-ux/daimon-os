@@ -26,8 +26,12 @@ Construir a imagem Linux bootável, mínima e imutável, e um instalador genéri
 
 ## 7. Skills e governança
 
-Implementados manifestos declarativos validados, broker local, catálogo de comandos na shell, política de permissões com `read_files` concedida por padrão, aprovação transacional de uso único e eventos auditáveis. A primeira skill opera em pasta de trabalho local com leitura UTF-8 limitada a 64 KiB e escrita de 32 KiB sob aprovação. A navegação pública é GET sem login ou cookies, com IP público validado, limite de 1 MiB e resposta mockada nos testes. Execução automática de agentes, navegação autenticada, computer use, MCP, processos e rollback seguem fora do escopo.
+Implementados manifestos declarativos validados, broker local, catálogo de comandos na shell, política de permissões com `read_files` concedida por padrão, aprovação transacional de uso único e eventos auditáveis. A primeira skill opera em pasta de trabalho local com leitura UTF-8 limitada a 64 KiB e escrita de 32 KiB sob aprovação. A navegação pública é GET sem login ou cookies, com IP público validado, limite de 1 MiB e resposta mockada nos testes. Navegação autenticada, computer use, MCP, processos e rollback seguem fora do escopo.
 
 ## 8. Caixa de entrada universal
 
 Fundação local implementada com entrada manual, pasta monitorada, deduplicação SHA-256, triagem System One, confiança e escala humana, filtros, ações auditadas e transformação manual em objetivo. Não há contas conectadas nem envio de respostas. Integrações de email, chat e notificações de terceiros seguem pendentes de decisão explícita.
+
+## 9. Execução de planos com skills
+
+Implementados chamadas de skill tipadas em tarefas de plano, validação pelo manifesto e executor sequencial da shell via broker. A execução persiste status por tarefa, ator, evidência segura e referência da linha do tempo. Aprovações pausam e retomam uma única vez. Recusa, erro e execução incerta após reinício param a fila sem retry automático. Tarefas sem skill permanecem manuais. Limites padrão de quatro tarefas com skill por plano e oito chamadas por objetivo são configuráveis. O fluxo não inicia sem ação explícita na shell e não cria ciclo autônomo entre agentes.

@@ -36,6 +36,16 @@ EVENT_LABELS = {
     "inbox_item_marked_important": "Item marcado como importante",
     "inbox_item_promoted": "Item transformado em objetivo",
     "inbox_error": "Erro na caixa de entrada",
+    "plan_execution_started": "Execução do plano iniciada",
+    "plan_execution_completed": "Execução do plano concluída",
+    "plan_execution_stopped": "Execução do plano interrompida",
+    "plan_task_started": "Tarefa iniciada",
+    "plan_task_completed": "Tarefa concluída",
+    "plan_task_manual": "Tarefa manual identificada",
+    "plan_task_awaiting_approval": "Tarefa aguardando aprovação",
+    "plan_task_rejected": "Tarefa recusada",
+    "plan_task_failed": "Tarefa falhou",
+    "plan_execution_limit": "Limite de execução atingido",
 }
 
 INBOX_REVIEW_CONFIDENCE = 0.72
@@ -236,6 +246,42 @@ class LocalStore:
                     (timestamp(),),
                 )
                 connection.execute("PRAGMA user_version = 3")
+                current = 3
+            if current < 4:
+                connection.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS plan_executions (
+                        objective_id TEXT PRIMARY KEY REFERENCES objectives(id),
+                        status TEXT NOT NULL CHECK(status IN ('running','awaiting_approval','completed','stopped','limit_reached')),
+                        actor TEXT NOT NULL,
+                        started_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        stop_reason TEXT
+                    );
+                    CREATE TABLE IF NOT EXISTS plan_task_runs (
+                        objective_id TEXT NOT NULL REFERENCES objectives(id),
+                        task_id TEXT NOT NULL,
+                        position INTEGER NOT NULL,
+                        task_json TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK(status IN ('pending','executing','awaiting_approval','completed','manual','rejected','failed')),
+                        started_at TEXT,
+                        finished_at TEXT,
+                        actor TEXT,
+                        result_summary TEXT,
+                        timeline_event_id TEXT,
+                        approval_id TEXT,
+                        call_count INTEGER NOT NULL DEFAULT 0 CHECK(call_count IN (0,1)),
+                        PRIMARY KEY(objective_id, task_id),
+                        UNIQUE(objective_id, position)
+                    );
+                    CREATE INDEX IF NOT EXISTS plan_task_runs_status_idx ON plan_task_runs(objective_id, position, status);
+                    """
+                )
+                connection.execute(
+                    "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(4, ?)",
+                    (timestamp(),),
+                )
+                connection.execute("PRAGMA user_version = 4")
 
     def _insert_event(
         self,
@@ -245,17 +291,19 @@ class LocalStore:
         summary: str,
         objective_id: str | None = None,
         objective_text: str | None = None,
-    ) -> None:
+    ) -> str:
         if objective_id is not None and objective_text is not None:
             linked_inbox_item = connection.execute(
                 "SELECT 1 FROM inbox_items WHERE objective_id=? LIMIT 1", (objective_id,)
             ).fetchone()
             if linked_inbox_item is not None:
                 objective_text = None
+        event_id = uuid4().hex
         connection.execute(
             "INSERT INTO timeline_events(id,event_type,actor,summary,objective_id,objective_text,occurred_at) VALUES(?,?,?,?,?,?,?)",
-            (uuid4().hex, event_type, actor[:120], summary[:1000], objective_id, objective_text, timestamp()),
+            (event_id, event_type, actor[:120], summary[:1000], objective_id, objective_text, timestamp()),
         )
+        return event_id
 
     @staticmethod
     def _day_bounds() -> tuple[str, str, str]:
@@ -409,9 +457,18 @@ class LocalStore:
                 )
             action_payload = decode(row["action_payload_json"])
             tool_audit = action_payload.get("toolAudit") if isinstance(action_payload, dict) else None
+            execution_context = action_payload.get("executionContext") if isinstance(action_payload, dict) else None
             if row["type"] == "external_action" and isinstance(tool_audit, dict):
                 summary = self._tool_audit_summary(tool_audit, "aprovação expirada sem execução")
-                self._insert_event(connection, "tool_approval_expired", "Daimon OS", summary, row["objective_id"], objective_text)
+                event_id = self._insert_event(connection, "tool_approval_expired", "Daimon OS", summary, row["objective_id"], objective_text)
+                if isinstance(execution_context, dict):
+                    task_objective_id = execution_context.get("objectiveId")
+                    task_id = execution_context.get("taskId")
+                    if isinstance(task_objective_id, str) and isinstance(task_id, str):
+                        evidence = "A aprovação expirou sem execução da ferramenta. A sequência foi interrompida."
+                        task_event_id = self._insert_event(connection, "plan_task_failed", "Daimon OS", f"Tarefa {task_id}: {evidence}", task_objective_id, objective_text)
+                        connection.execute("UPDATE plan_task_runs SET status='failed',finished_at=?,actor='Daimon OS',result_summary=?,timeline_event_id=? WHERE objective_id=? AND task_id=? AND status='awaiting_approval'", (current_time, evidence, task_event_id or event_id, task_objective_id, task_id))
+                        connection.execute("UPDATE plan_executions SET status='stopped',updated_at=?,actor='Daimon OS',stop_reason=? WHERE objective_id=?", (current_time, evidence, task_objective_id))
             else:
                 self._insert_event(connection, "approval_expired", "Daimon OS", "Pedido expirou sem decisão humana.", row["objective_id"], objective_text)
         return len(rows)
@@ -438,6 +495,12 @@ class LocalStore:
         with self._connection() as connection:
             row = self._approval_row(connection, approval_id)
         return self._approval_record(row) if row else None
+
+    def get_approval_action(self, approval_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT action_payload_json FROM approvals WHERE id=?", (approval_id,)).fetchone()
+        action = decode(row["action_payload_json"]) if row else None
+        return action if isinstance(action, dict) else None
 
     def _insert_approval(
         self,
@@ -490,6 +553,7 @@ class LocalStore:
         requested_by: str,
         action_payload: dict[str, Any],
         tool_audit: dict[str, Any],
+        objective_id: str | None = None,
     ) -> dict[str, Any]:
         approval_id = uuid4().hex
         created = datetime.now(timezone.utc)
@@ -497,17 +561,22 @@ class LocalStore:
         expires_at = (created + timedelta(hours=24)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         with self._connection() as connection:
             connection.execute(
-                "INSERT INTO approvals(id,type,objective_id,description,estimated_cost_usd,estimate_basis,risk_level,status,requested_by,created_at,expires_at,action_payload_json) VALUES(?,'external_action',NULL,?,NULL,'Sem custo de provedor estimado para esta ferramenta.',?,'pending',?,?,?,?)",
-                (approval_id, description[:1000], risk, requested_by[:80], created_at, expires_at, encode(action_payload)),
+                "INSERT INTO approvals(id,type,objective_id,description,estimated_cost_usd,estimate_basis,risk_level,status,requested_by,created_at,expires_at,action_payload_json) VALUES(?,'external_action',?,?,NULL,'Sem custo de provedor estimado para esta ferramenta.',?,'pending',?,?,?,?)",
+                (approval_id, objective_id, description[:1000], risk, requested_by[:80], created_at, expires_at, encode(action_payload)),
             )
-            self._insert_event(
+            objective_row = connection.execute("SELECT objective FROM objectives WHERE id=?", (objective_id,)).fetchone() if objective_id else None
+            event_id = self._insert_event(
                 connection,
                 "tool_approval_requested",
                 requested_by,
                 self._tool_audit_summary(tool_audit, "aguardando uma aprovação de uso único"),
+                objective_id,
+                objective_row["objective"] if objective_row else None,
             )
             row = self._approval_row(connection, approval_id)
-        return self._approval_record(row)  # type: ignore[arg-type]
+        approval = self._approval_record(row)  # type: ignore[arg-type]
+        approval["timelineEventId"] = event_id
+        return approval
 
     def record_tool_event(
         self,
@@ -517,14 +586,210 @@ class LocalStore:
         command_id: str,
         parameter_summary: str,
         result_summary: str,
-    ) -> None:
+        objective_id: str | None = None,
+        approval_id: str | None = None,
+    ) -> str:
         if event_type not in {"tool_executed", "tool_error"}:
             raise ValueError("Tipo de evento de ferramenta inválido.")
         skill_id = skill_id[:80]
         command_id = command_id[:80]
-        summary = f"skill={skill_id}; comando={command_id}; parâmetros: {parameter_summary[:300]}; resultado: {result_summary[:400]}"
+        approval_label = f"; aprovação={approval_id[:32]}" if approval_id else ""
+        summary = f"skill={skill_id}; comando={command_id}; parâmetros: {parameter_summary[:300]}; resultado: {result_summary[:400]}{approval_label}"
         with self._connection() as connection:
-            self._insert_event(connection, event_type, actor, summary)
+            objective = connection.execute("SELECT objective FROM objectives WHERE id=?", (objective_id,)).fetchone() if objective_id else None
+            return self._insert_event(connection, event_type, actor, summary, objective_id, objective["objective"] if objective else None)
+
+    def ensure_plan_execution(self, objective_id: str, actor: str = "Shell local") -> dict[str, Any]:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            objective = connection.execute("SELECT objective,plan_json FROM objectives WHERE id=?", (objective_id,)).fetchone()
+            if objective is None:
+                raise StoreNotFound("Objetivo não encontrado.")
+            plan = decode(objective["plan_json"])
+            if not isinstance(plan, dict) or not isinstance(plan.get("tasks"), list):
+                raise StoreConflict("Este objetivo ainda não tem um plano persistido.")
+            execution = connection.execute("SELECT * FROM plan_executions WHERE objective_id=?", (objective_id,)).fetchone()
+            if execution is None:
+                now = timestamp()
+                connection.execute(
+                    "INSERT INTO plan_executions(objective_id,status,actor,started_at,updated_at) VALUES(?,'running',?,?,?)",
+                    (objective_id, actor[:80], now, now),
+                )
+                for position, task in enumerate(plan["tasks"]):
+                    connection.execute(
+                        "INSERT INTO plan_task_runs(objective_id,task_id,position,task_json,status) VALUES(?,?,?,?, 'pending')",
+                        (objective_id, task["id"], position, encode(task)),
+                    )
+                self._insert_event(connection, "plan_execution_started", actor, f"Execução solicitada para {len(plan['tasks'])} tarefas.", objective_id, objective["objective"])
+            return self._plan_execution_record(connection, objective_id)
+
+    @staticmethod
+    def _plan_execution_record(connection: sqlite3.Connection, objective_id: str) -> dict[str, Any]:
+        execution = connection.execute("SELECT * FROM plan_executions WHERE objective_id=?", (objective_id,)).fetchone()
+        rows = connection.execute("SELECT * FROM plan_task_runs WHERE objective_id=? ORDER BY position", (objective_id,)).fetchall()
+        if execution is None:
+            return {
+                "objectiveId": objective_id, "status": "not_started", "actor": None,
+                "startedAt": None, "updatedAt": None, "stopReason": None,
+                "tasks": [{**decode(row["task_json"]), "status": row["status"], "position": row["position"], "startedAt": row["started_at"], "finishedAt": row["finished_at"], "actor": row["actor"], "evidence": row["result_summary"], "timelineEventId": row["timeline_event_id"], "approvalId": row["approval_id"], "callCount": row["call_count"]} for row in rows],
+            }
+        return {
+            "objectiveId": objective_id,
+            "status": execution["status"],
+            "actor": execution["actor"],
+            "startedAt": execution["started_at"],
+            "updatedAt": execution["updated_at"],
+            "stopReason": execution["stop_reason"],
+            "tasks": [{**decode(row["task_json"]), "status": row["status"], "position": row["position"], "startedAt": row["started_at"], "finishedAt": row["finished_at"], "actor": row["actor"], "evidence": row["result_summary"], "timelineEventId": row["timeline_event_id"], "approvalId": row["approval_id"], "callCount": row["call_count"]} for row in rows],
+        }
+
+    def get_plan_execution(self, objective_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            objective = connection.execute("SELECT plan_json FROM objectives WHERE id=?", (objective_id,)).fetchone()
+            if objective is None:
+                return None
+            plan = decode(objective["plan_json"])
+            if not isinstance(plan, dict) or not isinstance(plan.get("tasks"), list):
+                return None
+            rows = connection.execute("SELECT * FROM plan_task_runs WHERE objective_id=? ORDER BY position", (objective_id,)).fetchall()
+            if not rows:
+                tasks = [{**task, "status": "pending", "position": index, "startedAt": None, "finishedAt": None, "actor": None, "evidence": None, "timelineEventId": None, "approvalId": None, "callCount": 0} for index, task in enumerate(plan["tasks"])]
+                return {"objectiveId": objective_id, "status": "not_started", "actor": None, "startedAt": None, "updatedAt": None, "stopReason": None, "tasks": tasks}
+            return self._plan_execution_record(connection, objective_id)
+
+    def claim_next_plan_task(self, objective_id: str, actor: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            execution = connection.execute("SELECT * FROM plan_executions WHERE objective_id=?", (objective_id,)).fetchone()
+            if execution is None or execution["status"] in {"completed", "stopped", "limit_reached"}:
+                return None
+            if execution["status"] == "awaiting_approval":
+                return None
+            rows = connection.execute("SELECT * FROM plan_task_runs WHERE objective_id=? ORDER BY position", (objective_id,)).fetchall()
+            first_pending = next((row for row in rows if row["status"] in {"pending", "executing", "awaiting_approval"}), None)
+            if first_pending is None:
+                now = timestamp()
+                connection.execute("UPDATE plan_executions SET status='completed',updated_at=?,stop_reason=NULL WHERE objective_id=?", (now, objective_id))
+                objective = connection.execute("SELECT objective FROM objectives WHERE id=?", (objective_id,)).fetchone()
+                self._insert_event(connection, "plan_execution_completed", actor, "Todas as tarefas executáveis foram processadas; itens manuais permanecem identificados.", objective_id, objective["objective"] if objective else None)
+                return None
+            if first_pending["status"] != "pending":
+                return None
+            task = decode(first_pending["task_json"])
+            now = timestamp()
+            cursor = connection.execute(
+                "UPDATE plan_task_runs SET status='executing',started_at=?,actor=? WHERE objective_id=? AND task_id=? AND status='pending'",
+                (now, actor[:80], objective_id, first_pending["task_id"]),
+            )
+            if cursor.rowcount != 1:
+                return None
+            objective = connection.execute("SELECT objective FROM objectives WHERE id=?", (objective_id,)).fetchone()
+            event_id = self._insert_event(connection, "plan_task_started", actor, f"Tarefa {first_pending['position'] + 1} ({first_pending['task_id']}) iniciada.", objective_id, objective["objective"] if objective else None)
+            connection.execute("UPDATE plan_task_runs SET timeline_event_id=? WHERE objective_id=? AND task_id=?", (event_id, objective_id, first_pending["task_id"]))
+            connection.execute("UPDATE plan_executions SET status='running',updated_at=?,actor=? WHERE objective_id=?", (now, actor[:80], objective_id))
+            return {**task, "position": first_pending["position"]}
+
+    def mark_plan_task_manual(self, objective_id: str, task_id: str, actor: str) -> None:
+        with self._connection() as connection:
+            objective = connection.execute("SELECT objective FROM objectives WHERE id=?", (objective_id,)).fetchone()
+            event_id = self._insert_event(connection, "plan_task_manual", actor, f"Tarefa {task_id} identificada como manual; nenhuma ferramenta foi chamada.", objective_id, objective["objective"] if objective else None)
+            connection.execute("UPDATE plan_task_runs SET status='manual',finished_at=?,actor=?,result_summary=?,timeline_event_id=? WHERE objective_id=? AND task_id=? AND status='executing'", (timestamp(), actor[:80], "Tarefa manual/de raciocínio. Nenhuma ferramenta foi executada.", event_id, objective_id, task_id))
+            connection.execute("UPDATE plan_executions SET updated_at=?,actor=? WHERE objective_id=?", (timestamp(), actor[:80], objective_id))
+
+    def begin_plan_task_call(self, objective_id: str, task_id: str, maximum_calls: int) -> bool:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            total = connection.execute("SELECT COALESCE(SUM(call_count),0) FROM plan_task_runs WHERE objective_id=?", (objective_id,)).fetchone()[0]
+            if total >= maximum_calls:
+                return False
+            cursor = connection.execute("UPDATE plan_task_runs SET call_count=1 WHERE objective_id=? AND task_id=? AND status='executing' AND call_count=0", (objective_id, task_id))
+            return cursor.rowcount == 1
+
+    def await_plan_task_approval(self, objective_id: str, task_id: str, approval_id: str, actor: str) -> None:
+        with self._connection() as connection:
+            objective = connection.execute("SELECT objective FROM objectives WHERE id=?", (objective_id,)).fetchone()
+            event_id = self._insert_event(connection, "plan_task_awaiting_approval", actor, f"Tarefa {task_id} pausada por aprovação única {approval_id}.", objective_id, objective["objective"] if objective else None)
+            connection.execute("UPDATE plan_task_runs SET status='awaiting_approval',approval_id=?,actor=?,timeline_event_id=? WHERE objective_id=? AND task_id=? AND status='executing'", (approval_id, actor[:80], event_id, objective_id, task_id))
+            connection.execute("UPDATE plan_executions SET status='awaiting_approval',updated_at=?,actor=?,stop_reason=? WHERE objective_id=?", (timestamp(), actor[:80], f"Aguardando aprovação {approval_id}.", objective_id))
+
+    def finish_plan_task(self, objective_id: str, task_id: str, status: str, actor: str, evidence: str, timeline_event_id: str | None = None) -> None:
+        if status not in {"completed", "rejected", "failed"}:
+            raise ValueError("Estado final de tarefa inválido.")
+        event_type = {"completed": "plan_task_completed", "rejected": "plan_task_rejected", "failed": "plan_task_failed"}[status]
+        with self._connection() as connection:
+            objective = connection.execute("SELECT objective FROM objectives WHERE id=?", (objective_id,)).fetchone()
+            event_id = self._insert_event(connection, event_type, actor, f"Tarefa {task_id}: {evidence[:500]}", objective_id, objective["objective"] if objective else None)
+            connection.execute("UPDATE plan_task_runs SET status=?,finished_at=?,actor=?,result_summary=?,timeline_event_id=? WHERE objective_id=? AND task_id=? AND status IN ('executing','awaiting_approval')", (status, timestamp(), actor[:80], evidence[:500], timeline_event_id or event_id, objective_id, task_id))
+            execution_status = "running" if status == "completed" else "stopped"
+            stop_reason = None if status == "completed" else f"Execução interrompida na tarefa {task_id}: {status}."
+            connection.execute("UPDATE plan_executions SET status=?,updated_at=?,actor=?,stop_reason=? WHERE objective_id=?", (execution_status, timestamp(), actor[:80], stop_reason, objective_id))
+
+    def stop_plan_at_limit(self, objective_id: str, task_id: str, actor: str, reason: str) -> None:
+        with self._connection() as connection:
+            objective = connection.execute("SELECT objective FROM objectives WHERE id=?", (objective_id,)).fetchone()
+            self._insert_event(connection, "plan_execution_limit", actor, reason[:500], objective_id, objective["objective"] if objective else None)
+            connection.execute("UPDATE plan_executions SET status='limit_reached',updated_at=?,actor=?,stop_reason=? WHERE objective_id=?", (timestamp(), actor[:80], reason[:500], objective_id))
+            connection.execute("UPDATE plan_task_runs SET status='pending',started_at=NULL,actor=NULL,result_summary=? WHERE objective_id=? AND task_id=? AND status IN ('pending','executing') AND call_count=0", (reason[:500], objective_id, task_id))
+
+    def stop_plan_for_rejected_approval(self, objective_id: str, task_id: str, actor: str, approval_id: str) -> None:
+        self.finish_plan_task(objective_id, task_id, "rejected", actor, f"Aprovação {approval_id} recusada. A sequência foi interrompida.")
+
+    def recover_inflight_plan_tasks(self) -> int:
+        with self._connection() as connection:
+            rows = connection.execute("SELECT objective_id,task_id,status,approval_id FROM plan_task_runs WHERE status IN ('executing','awaiting_approval')").fetchall()
+            changed = 0
+            for row in rows:
+                objective = connection.execute("SELECT objective FROM objectives WHERE id=?", (row["objective_id"],)).fetchone()
+                approval_row = None
+                if row["approval_id"]:
+                    approval_row = connection.execute("SELECT id,status,action_payload_json FROM approvals WHERE id=?", (row["approval_id"],)).fetchone()
+                else:
+                    candidates = connection.execute("SELECT id,status,action_payload_json FROM approvals WHERE status='pending' AND type='external_action'").fetchall()
+                    for candidate in candidates:
+                        action = decode(candidate["action_payload_json"])
+                        context = action.get("executionContext") if isinstance(action, dict) else None
+                        if isinstance(context, dict) and context.get("objectiveId") == row["objective_id"] and context.get("taskId") == row["task_id"]:
+                            approval_row = candidate
+                            break
+
+                if approval_row is not None and approval_row["status"] == "pending":
+                    if row["status"] == "executing":
+                        now = timestamp()
+                        evidence = f"A chamada gerou a aprovação pendente {approval_row['id']}; a retomada aguarda decisão humana."
+                        event_id = self._insert_event(connection, "plan_task_awaiting_approval", "Daimon OS", f"Tarefa {row['task_id']} retomada como aguardando aprovação.", row["objective_id"], objective["objective"] if objective else None)
+                        connection.execute("UPDATE plan_task_runs SET status='awaiting_approval',approval_id=?,actor='Daimon OS',result_summary=?,timeline_event_id=? WHERE objective_id=? AND task_id=? AND status='executing'", (approval_row["id"], evidence, event_id, row["objective_id"], row["task_id"]))
+                        connection.execute("UPDATE plan_executions SET status='awaiting_approval',updated_at=?,actor='Daimon OS',stop_reason=? WHERE objective_id=?", (now, evidence, row["objective_id"]))
+                        changed += 1
+                    continue
+
+                if approval_row is not None and approval_row["status"] == "approved":
+                    executed = connection.execute(
+                        "SELECT id,event_type FROM timeline_events WHERE event_type IN ('tool_executed','tool_error') AND summary LIKE ? ORDER BY occurred_at DESC LIMIT 1",
+                        (f"%aprovação={approval_row['id']}%",),
+                    ).fetchone()
+                    if executed is not None:
+                        state = "completed" if executed["event_type"] == "tool_executed" else "failed"
+                        evidence = "A ferramenta concluiu antes do reinício; a evidência detalhada permanece no evento associado." if state == "completed" else "A ferramenta registrou falha antes do reinício; não houve nova tentativa."
+                        event_type = "plan_task_completed" if state == "completed" else "plan_task_failed"
+                        self._insert_event(connection, event_type, "Daimon OS", f"Tarefa {row['task_id']}: {evidence}", row["objective_id"], objective["objective"] if objective else None)
+                        connection.execute("UPDATE plan_task_runs SET status=?,finished_at=?,actor='Daimon OS',result_summary=?,timeline_event_id=? WHERE objective_id=? AND task_id=? AND status IN ('executing','awaiting_approval')", (state, timestamp(), evidence, executed["id"], row["objective_id"], row["task_id"]))
+                        next_plan_status = "running" if state == "completed" else "stopped"
+                        connection.execute("UPDATE plan_executions SET status=?,updated_at=?,actor='Daimon OS',stop_reason=? WHERE objective_id=?", (next_plan_status, timestamp(), None if state == "completed" else evidence, row["objective_id"]))
+                        changed += 1
+                        continue
+
+                if approval_row is not None and approval_row["status"] == "rejected":
+                    status = "rejected"
+                    evidence = "A aprovação da ferramenta foi recusada. A sequência foi interrompida."
+                else:
+                    status = "failed"
+                    evidence = "O processo reiniciou antes de confirmar o resultado da ferramenta. Resultado incerto, sem retry automático."
+                event_type = "plan_task_rejected" if status == "rejected" else "plan_task_failed"
+                event_id = self._insert_event(connection, event_type, "Daimon OS", f"Tarefa {row['task_id']}: {evidence}", row["objective_id"], objective["objective"] if objective else None)
+                connection.execute("UPDATE plan_task_runs SET status=?,finished_at=?,actor='Daimon OS',result_summary=?,timeline_event_id=? WHERE objective_id=? AND task_id=? AND status IN ('executing','awaiting_approval')", (status, timestamp(), evidence, event_id, row["objective_id"], row["task_id"]))
+                connection.execute("UPDATE plan_executions SET status='stopped',updated_at=?,actor='Daimon OS',stop_reason=? WHERE objective_id=?", (timestamp(), evidence, row["objective_id"]))
+                changed += 1
+            return changed
 
     def prepare_plan(
         self,

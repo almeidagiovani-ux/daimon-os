@@ -229,11 +229,11 @@ class ProviderGateway:
         except (KeyError, TypeError, ValueError) as exc:
             raise ProviderError("System One (TypeSafe) devolveu uma triagem de entrada fora do contrato esperado.") from exc
 
-    def plan(self, objective: str, triage: dict[str, Any]) -> dict[str, Any]:
+    def plan(self, objective: str, triage: dict[str, Any], skills: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         if not self.settings.system_two_configured:
             return simulated_plan(objective, triage)
 
-        prompt = build_plan_prompt(objective, triage)
+        prompt = build_plan_prompt(objective, triage, skills)
         data, _headers = self._post(
             "https://openrouter.ai/api/v1/chat/completions",
             self.settings.system_two_api_key,

@@ -4,7 +4,7 @@ Daimon OS é um projeto open source para um sistema operacional agent-first. A v
 
 ## Estado atual
 
-A interface conversa com o orquestrador local para saúde, triagem, estimativas, planejamento, orçamento, aprovações, memórias, skills e eventos de auditoria. Jev/TypeSafe e OpenRouter podem ser configurados pelo usuário. Sem credenciais, os fluxos usam fallback simulado. Memórias não são anexadas automaticamente aos pedidos aos provedores. A shell oferece comandos manuais de ferramentas pelo broker local, sujeitos às permissões e aprovações declaradas.
+A interface conversa com o orquestrador local para saúde, triagem, estimativas, planejamento, execução governada, orçamento, aprovações, memórias, skills e eventos de auditoria. Jev/TypeSafe e OpenRouter podem ser configurados pelo usuário. Sem credenciais, os fluxos usam fallback simulado. Memórias não são anexadas automaticamente aos pedidos aos provedores. Tarefas do plano podem declarar chamadas tipadas de skills instaladas. A execução é explícita pela shell, passa pelo broker e pausa para aprovações necessárias.
 
 A configuração Tauri e o ciclo do sidecar Python estão implementados. O sidecar é iniciado pelo app quando não há um orquestrador saudável na porta local 8000. Ao fechar, o app encerra somente o processo filho que iniciou. O build nativo ainda exige a toolchain Windows descrita abaixo.
 
@@ -63,9 +63,17 @@ O broker local é o único caminho para executar comandos. A política `DAIMON_T
 
 A skill de arquivos lista e lê texto UTF-8 na pasta `workspace` ao lado do banco local, limitada a 64 KiB por leitura. Escrever arquivos tem limite de 32 KiB e exige aprovação para cada gravação. Caminhos absolutos, `..`, links, junctions e nomes conhecidos de arquivos de credenciais são recusados. O app empacotado guarda `workspace` na pasta de dados do usuário, fora do repositório e do instalador. `DAIMON_WORKSPACE_DIR` permite escolher outro diretório local.
 
-A skill de navegação faz somente GET em HTTP ou HTTPS, exige aprovação e verifica que o destino resolve para IP público. Redirecionamentos são revalidados e a conexão usa o endereço validado. Ela não envia cookies, credenciais nem formulários e aceita apenas HTML ou texto simples, com até 1 MiB e três redirecionamentos. A navegação autenticada, Chromium/CDP, computer use e execução automática por agentes ainda não existem. Os testes usam respostas de fixture e não acessam a rede.
+A skill de navegação faz somente GET em HTTP ou HTTPS, exige aprovação e verifica que o destino resolve para IP público. Redirecionamentos são revalidados e a conexão usa o endereço validado. Ela não envia cookies, credenciais nem formulários e aceita apenas HTML ou texto simples, com até 1 MiB e três redirecionamentos. A navegação autenticada, Chromium/CDP e computer use ainda não existem. O processamento de um plano começa somente por ação explícita na shell. Os testes usam respostas de fixture e não acessam a rede.
 
 O painel Skills permite escolher um comando e informar parâmetros manualmente. Escrita e navegação aparecem primeiro como pedidos pendentes em Aprovações; após a decisão, o resultado fica visível no painel Skills. O broker não anexa memória a comandos nem envia conteúdo aos provedores.
+
+## Execução de planos
+
+O System Two recebe a lista de skills instaladas e pode anexar a uma tarefa uma chamada tipada com skill, comando e parâmetros. Antes de salvar o plano, o orquestrador confirma que a skill e o comando estão no manifesto local e valida os parâmetros declarados. A shell inicia o processamento explicitamente. O executor percorre as tarefas na ordem e chama ferramentas somente pelo broker. Tarefas sem skill aparecem como manuais e não são apresentadas como trabalho concluído.
+
+Pedidos de aprovação pausam a sequência. Aprovar libera a chamada uma vez e retoma a próxima tarefa; recusar ou ocorrer erro interrompe o plano naquele ponto. Resultados resumidos, estado, ator e referências da linha do tempo são persistidos por tarefa. Após reinício, resultados concluídos não são executados novamente. Uma tarefa que estava em execução vira falha de resultado incerto e também não é repetida automaticamente.
+
+Os limites padrão são quatro tarefas com skill por plano e oito chamadas de ferramenta por objetivo. Eles podem ser ajustados no ambiente local com `DAIMON_MAX_EXECUTABLE_TASKS_PER_PLAN` e `DAIMON_MAX_TOOL_CALLS_PER_OBJECTIVE`. O painel Tarefas mostra andamento, pausas, limites e evidências. Falha ou recusa exige revisão antes de qualquer nova tentativa manual.
 
 ## Caixa de entrada
 

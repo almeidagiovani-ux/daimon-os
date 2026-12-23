@@ -22,11 +22,13 @@ from .contracts import (
     validate_inbox_triage,
     validate_memory_input,
     validate_objective_budget,
+    validate_plan_content,
     validate_tool_execution,
     validate_triage,
 )
 from .providers import ProviderError, ProviderGateway
 from .inbox import LocalInboxFolderWatcher
+from .execution import PlanExecutor
 from .storage import LocalStore, StoreConflict, StoreNotFound
 from .tool_broker import ToolBroker
 
@@ -83,6 +85,13 @@ class Orchestrator:
             workspace_directory,
             allowed_permissions=settings.tool_permissions,
         )
+        self.plan_executor = PlanExecutor(
+            self.store,
+            self.tool_broker,
+            settings.max_executable_tasks_per_plan,
+            settings.max_tool_calls_per_objective,
+        )
+        self.store.recover_inflight_plan_tasks()
         self.local_inbox_watcher = LocalInboxFolderWatcher(
             self.inbox_directory,
             self._ingest_local_inbox_file,
@@ -141,6 +150,34 @@ class Orchestrator:
             raise ContractError("limit precisa estar entre 1 e 100 e offset não pode ser negativo.")
         return limit, offset
 
+    def _available_skills(self) -> list[dict[str, Any]]:
+        return self.tool_broker.list_skills()["items"]
+
+    def _validate_generated_plan(self, plan: dict[str, Any]) -> dict[str, Any]:
+        try:
+            parsed = validate_plan_content(plan)
+            return self.plan_executor.validate_plan({**plan, **parsed})
+        except ContractError as exc:
+            raise ProviderError("System Two devolveu uma chamada de skill inválida para o manifesto instalado.") from exc
+
+    def _execution_view(self, execution: dict[str, Any]) -> dict[str, Any]:
+        tasks = execution.get("tasks", [])
+        tool_calls = sum(task.get("callCount", 0) for task in tasks if isinstance(task.get("callCount", 0), int))
+        skill_tasks_started = sum(
+            task.get("callCount", 0) > 0
+            for task in tasks
+            if isinstance(task.get("tool"), dict)
+        )
+        return {
+            **execution,
+            "toolCalls": tool_calls,
+            "skillTasksStarted": skill_tasks_started,
+            "limits": {
+                "maxExecutableTasksPerPlan": self.settings.max_executable_tasks_per_plan,
+                "maxToolCallsPerObjective": self.settings.max_tool_calls_per_objective,
+            },
+        }
+
     def handle(self, method: str, raw_path: str, body: Any = None) -> tuple[int, dict[str, Any] | None]:
         try:
             parsed = urlsplit(raw_path)
@@ -164,7 +201,13 @@ class Orchestrator:
                     },
                 }
             if method == "GET" and path == "/skills":
-                return 200, self.tool_broker.list_skills()
+                return 200, {
+                    **self.tool_broker.list_skills(),
+                    "executionLimits": {
+                        "maxExecutableTasksPerPlan": self.settings.max_executable_tasks_per_plan,
+                        "maxToolCallsPerObjective": self.settings.max_tool_calls_per_objective,
+                    },
+                }
             if method == "POST" and path == "/tools/execute":
                 request = validate_tool_execution(body)
                 result = self.tool_broker.execute(request, request["actor"])
@@ -209,7 +252,10 @@ class Orchestrator:
                 return 200, self.store.list_events(limit, offset)
             if method == "GET" and path == "/objectives":
                 limit, offset = self._page(query)
-                return 200, self.store.list_objectives(limit, offset)
+                page = self.store.list_objectives(limit, offset)
+                for objective in page["items"]:
+                    objective["planExecution"] = self.plan_executor.get(objective["id"])
+                return 200, page
             if method == "GET" and path == "/budget":
                 return 200, self.store.get_budget_overview()
             if method == "PUT" and path == "/budget":
@@ -217,7 +263,19 @@ class Orchestrator:
                 return 200, self.store.update_budget_settings(data["defaultObjectiveLimitUsd"], data["dailyLimitUsd"], "Giovani")
             if method == "GET" and re.fullmatch(r"/objectives/[a-f0-9]{32}", path):
                 objective = self.store.get_objective(path.rsplit("/", 1)[1])
+                if objective is not None:
+                    objective["planExecution"] = self.plan_executor.get(objective["id"])
                 return (200, objective) if objective else (404, {"detail": "Objetivo não encontrado."})
+            execution_match = re.fullmatch(r"/objectives/([a-f0-9]{32})/execution", path)
+            if method == "GET" and execution_match:
+                execution = self.plan_executor.get(execution_match.group(1))
+                return (200, self._execution_view(execution)) if execution else (404, {"detail": "Plano persistido não encontrado."})
+            if method == "POST" and execution_match:
+                data = object_value(body, "plan execution")
+                if set(data) - {"actor"}:
+                    raise ContractError("plan execution aceita somente actor.")
+                actor = text_value(data.get("actor", "Giovani"), "actor", 80, 2)
+                return 200, self._execution_view(self.plan_executor.execute(execution_match.group(1), actor))
             if method == "GET" and re.fullmatch(r"/objectives/[a-f0-9]{32}/budget", path):
                 budget = self.store.get_objective_budget(path.split("/")[2])
                 return (200, budget) if budget else (404, {"detail": "Objetivo não encontrado."})
@@ -238,19 +296,22 @@ class Orchestrator:
             if method == "POST" and decision_match:
                 decision_data = validate_approval_decision(body)
                 decision = "approve" if decision_match.group(2) == "approve" else "reject"
+                approval_action = self.store.get_approval_action(decision_match.group(1))
                 result = self.store.decide_approval(
                     decision_match.group(1), decision, decision_data["decidedBy"], decision_data["reason"]
                 )
                 plan: dict[str, Any] | None = None
                 tool_result: dict[str, Any] | None = None
+                execution: dict[str, Any] | None = None
                 action = result["action"]
                 if decision == "approve" and isinstance(action, dict) and action.get("objectiveId"):
                     objective_id = action["objectiveId"]
                     try:
-                        plan = self.gateway.plan(action["objective"], action["triage"])
+                        plan = self.gateway.plan(action["objective"], action["triage"], self._available_skills())
                     except ProviderError as exc:
                         self.store.record_provider_error(objective_id, "System Two", str(exc))
                         raise
+                    plan = self._validate_generated_plan(plan)
                     objective_record = self.store.get_objective(objective_id)
                     plan["objectiveId"] = objective_id
                     plan["estimatedCostUsd"] = objective_record["estimatedCostUsd"] if objective_record else None
@@ -259,7 +320,14 @@ class Orchestrator:
                     result["approval"] = self.store.get_approval(decision_match.group(1)) or result["approval"]
                 elif decision == "approve" and isinstance(action, dict) and action.get("kind") == "tool_execution":
                     tool_result = self.tool_broker.execute_approved(action, decision_data["decidedBy"], decision_match.group(1))
-                return 200, {"approval": result["approval"], "plan": plan, "toolResult": tool_result}
+                    context = action.get("executionContext")
+                    if isinstance(context, dict) and isinstance(context.get("objectiveId"), str) and isinstance(context.get("taskId"), str):
+                        execution = self.plan_executor.resume_approved_task(context["objectiveId"], context["taskId"], tool_result, decision_data["decidedBy"])
+                elif decision == "reject" and isinstance(approval_action, dict) and approval_action.get("kind") == "tool_execution":
+                    context = approval_action.get("executionContext")
+                    if isinstance(context, dict) and isinstance(context.get("objectiveId"), str) and isinstance(context.get("taskId"), str):
+                        execution = self.plan_executor.reject_approved_task(context["objectiveId"], context["taskId"], decision_match.group(1), decision_data["decidedBy"])
+                return 200, {"approval": result["approval"], "plan": plan, "toolResult": tool_result, "execution": self._execution_view(execution) if execution else None}
             if method == "GET" and path == "/memories":
                 limit, offset = self._page(query)
                 memory_type = query.get("type", [None])[0]
@@ -319,7 +387,7 @@ class Orchestrator:
                     raise StoreConflict("O objetivo não corresponde à triagem persistida.")
                 if persisted["triage"] != triage:
                     raise StoreConflict("A triagem enviada foi alterada após a classificação.")
-                estimate = estimate_plan_cost(self.settings, objective, triage)
+                estimate = estimate_plan_cost(self.settings, objective, triage, self._available_skills())
                 result = self.store.prepare_plan(objective_id, objective, triage, estimate)
                 return (202 if result["status"] == "approval_required" else 200), result
             if method == "POST" and path == "/plan":
@@ -330,10 +398,11 @@ class Orchestrator:
                 if started["status"] == "approval_required":
                     return 202, started
                 try:
-                    plan = self.gateway.plan(started["objective"], started["triage"])
+                    plan = self.gateway.plan(started["objective"], started["triage"], self._available_skills())
                 except ProviderError as exc:
                     self.store.record_provider_error(objective_id, "System Two", str(exc))
                     raise
+                plan = self._validate_generated_plan(plan)
                 plan["objectiveId"] = objective_id
                 plan["estimatedCostUsd"] = started["estimate"]["amountUsd"]
                 plan["estimateBasis"] = started["estimate"]["basis"]

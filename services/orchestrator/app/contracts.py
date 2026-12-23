@@ -216,14 +216,31 @@ def validate_plan_content(value: Any) -> dict[str, Any]:
     if not isinstance(tasks_value, list) or not 1 <= len(tasks_value) <= 6:
         raise ContractError("plan.tasks deve conter entre 1 e 6 itens.")
     tasks = []
+    task_ids: set[str] = set()
     for index, item in enumerate(tasks_value):
         task = object_value(item, "plan task")
-        tasks.append({
-            "id": text_value(task.get("id", f"task-{index + 1}"), "task.id", 50),
+        if set(task) - {"id", "title", "assignee", "nextStep", "next_step", "tool"}:
+            raise ContractError("plan task contém um campo fora do contrato.")
+        task_id = text_value(task.get("id", f"task-{index + 1}"), "task.id", 50)
+        if task_id in task_ids:
+            raise ContractError("plan.tasks precisa usar IDs únicos por tarefa.")
+        task_ids.add(task_id)
+        parsed_task = {
+            "id": task_id,
             "title": text_value(task.get("title"), "task.title", 180),
             "assignee": text_value(task.get("assignee"), "task.assignee", 80),
             "nextStep": text_value(task.get("nextStep", task.get("next_step")), "task.nextStep", 240),
-        })
+        }
+        if "tool" in task:
+            tool = object_value(task["tool"], "task.tool")
+            if set(tool) != {"skillId", "commandId", "parameters"}:
+                raise ContractError("task.tool precisa conter skillId, commandId e parameters.")
+            parsed_task["tool"] = {
+                "skillId": text_value(tool.get("skillId"), "task.tool.skillId", 40),
+                "commandId": text_value(tool.get("commandId"), "task.tool.commandId", 50),
+                "parameters": object_value(tool.get("parameters"), "task.tool.parameters"),
+            }
+        tasks.append(parsed_task)
     next_steps_raw = data.get("nextSteps", data.get("next_steps"))
     return {
         "summary": text_value(data.get("summary"), "plan.summary", 600),

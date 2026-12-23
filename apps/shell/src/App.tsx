@@ -15,6 +15,7 @@ import {
   Layers3,
   LockKeyhole,
   Plus,
+  Play,
   ShieldCheck,
   Sparkles,
   Users,
@@ -47,6 +48,8 @@ const statusLabels: Record<TaskStatus, string> = {
   running: 'Em andamento',
   waiting_approval: 'Aguardando aprovação',
   completed: 'Concluída',
+  manual: 'Manual',
+  failed: 'Falhou',
   rejected: 'Recusada',
 }
 
@@ -177,6 +180,8 @@ function App() {
   const timelineTotal = useDaimonStore((state) => state.timelineTotal)
   const latestDecision = useDaimonStore((state) => state.latestDecision)
   const latestPlan = useDaimonStore((state) => state.latestPlan)
+  const executePlanTasks = useDaimonStore((state) => state.executePlanTasks)
+  const isExecutingPlan = useDaimonStore((state) => state.isExecutingPlan)
   const orchestratorHealth = useDaimonStore((state) => state.orchestratorHealth)
   const isSubmitting = useDaimonStore((state) => state.isSubmitting)
   const errorMessage = useDaimonStore((state) => state.errorMessage)
@@ -215,6 +220,9 @@ function App() {
   }, [connectDesktopOrchestrator, refreshWorkspace])
 
   const pendingApprovals = approvals.filter((approval) => approval.status === 'pending').length
+  const latestObjective = latestPlan?.objectiveId ? objectives.find((item) => item.id === latestPlan.objectiveId) : undefined
+  const latestExecution = latestObjective?.planExecution
+  const finishedTaskCount = latestExecution?.tasks.filter((task) => ['completed', 'manual', 'rejected', 'failed'].includes(task.status)).length ?? 0
   const navItems: NavItem[] = [
     { id: 'overview', label: 'Visão geral', icon: Command },
     { id: 'agents', label: 'Equipe', icon: Users },
@@ -412,13 +420,24 @@ function App() {
                     {latestPlan.costUsd === null && <small>Custo real em USD não informado.</small>}
                     {latestPlan.costUsd !== null && <small>Custo informado pela API: {formatApiCost(latestPlan.costUsd)}</small>}
                     {latestPlan.providerCost !== null && <small>Custo informado pela API: {latestPlan.providerCost} {latestPlan.costUnit ?? 'unidades do provedor'}</small>}
+                    {latestExecution && <small>Execução {latestExecution.status.replace('_', ' ')} · {finishedTaskCount}/{latestExecution.tasks.length} tarefas processadas · skills {latestExecution.skillTasksStarted}/{latestExecution.limits.maxExecutableTasksPerPlan} · chamadas {latestExecution.toolCalls}/{latestExecution.limits.maxToolCallsPerObjective}{latestExecution.stopReason ? ` · ${latestExecution.stopReason}` : ''}</small>}
+                    <div className="plan-execution-controls">
+                      {latestExecution?.status === 'awaiting_approval' ? (
+                        <Button type="button" size="sm" variant="outline" onClick={() => navigateTo('approvals')}><LockKeyhole size={13} /> Revisar aprovação da tarefa</Button>
+                      ) : latestExecution?.status !== 'completed' && latestExecution?.status !== 'stopped' && (
+                        <Button type="button" size="sm" disabled={isExecutingPlan || latestExecution?.status === 'limit_reached'} onClick={() => latestPlan.objectiveId && void executePlanTasks(latestPlan.objectiveId)}>
+                          <Play size={13} /> {isExecutingPlan ? 'Processando tarefas…' : latestExecution?.status === 'limit_reached' ? 'Limite de execução atingido' : 'Processar tarefas do plano'}
+                        </Button>
+                      )}
+                      <small>Skills passam pelo broker; aprovações pausam a sequência. Tarefas sem skill permanecem manuais.</small>
+                    </div>
                   </div>
                 )}
               </div>
             </section>
           </section>
 
-          <div className="section-divider"><span>SESSÃO ATUAL</span><span>PLANEJAMENTO LOCAL · FERRAMENTAS NÃO EXECUTADAS</span></div>
+          <div className="section-divider"><span>SESSÃO ATUAL</span><span>EXECUÇÃO GOVERNADA · EVIDÊNCIA LOCAL</span></div>
 
           <section className="middle-grid">
             <section className="panel team-panel" id="agents" aria-labelledby="team-heading">
@@ -450,7 +469,7 @@ function App() {
                   <article className="task-card" key={task.id}>
                     <div className="task-index">{String(index + 1).padStart(2, '0')}</div>
                     <div className="task-main">
-                      <div className="task-status-row"><Badge variant={task.status === 'waiting_approval' ? 'warning' : task.status === 'rejected' ? 'danger' : task.status === 'completed' ? 'success' : 'muted'}>{statusLabels[task.status]}</Badge><span>{formatTime(task.createdAt)}</span></div>
+                      <div className="task-status-row"><Badge variant={task.status === 'waiting_approval' ? 'warning' : task.status === 'rejected' || task.status === 'failed' ? 'danger' : task.status === 'completed' ? 'success' : 'muted'}>{statusLabels[task.status]}</Badge><span>{formatTime(task.createdAt)}</span></div>
                       <h3>{task.objective}</h3>
                       <p>{task.evidence}</p>
                       <div className="task-assignees"><Users size={13} /> {task.assignees.join(' · ')} <span className="task-estimate"><Wallet size={12} /> {task.estimatedCostUsd === null ? 'custo estimado não informado' : `${formatCurrency(task.estimatedCostUsd)} estimado`}</span></div>
