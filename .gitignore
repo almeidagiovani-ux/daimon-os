@@ -1,6 +1,13 @@
 # Dependencies and build output
 node_modules/
 .npm-cache/
+.pip-cache/
+.tmp/
+.venv/
+**/.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
 dist/
 build/
 coverage/

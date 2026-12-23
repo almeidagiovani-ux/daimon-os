@@ -4,11 +4,13 @@ import type {
   Approval,
   ApprovalStatus,
   DaimonState,
+  OrchestratorHealth,
   PresenceMode,
+  SystemOneDecision,
   Task,
   TimelineEvent,
 } from '@daimon/protocol'
-import { classifyObjective } from '../lib/planner'
+import { createPlan, getOrchestratorHealth, triageObjective } from '../lib/orchestrator'
 
 const now = () => new Date().toISOString()
 const makeId = () => globalThis.crypto?.randomUUID?.() ?? `local-${Date.now()}-${Math.random().toString(16).slice(2)}`
@@ -81,8 +83,27 @@ const initialApproval: Approval = {
 
 interface DaimonActions {
   setPresence: (presence: PresenceMode) => void
-  submitObjective: (objective: string) => void
+  refreshHealth: () => Promise<void>
+  submitObjective: (objective: string) => Promise<void>
   resolveApproval: (id: string, status: Exclude<ApprovalStatus, 'pending'>) => void
+}
+
+const presenceLabels: Record<PresenceMode, string> = {
+  listening: 'ouvindo',
+  thinking: 'pensando',
+  working: 'trabalhando',
+  awaiting_approval: 'aguardando aprovação',
+}
+
+function timelineEvent(actor: string, action: string, result: string): TimelineEvent {
+  return { id: makeId(), occurredAt: now(), actor, action, result }
+}
+
+function agentNameForRole(role: string, agents: Agent[]) {
+  const match = agents.find((agent) => role.toLocaleLowerCase().includes(agent.role.toLocaleLowerCase()))
+  if (match) return match.name
+  if (role.toLocaleLowerCase().includes('giovani')) return 'Giovani'
+  return role
 }
 
 export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => ({
@@ -102,94 +123,112 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
   },
   timeline: initialTimeline,
   latestDecision: null,
+  latestPlan: null,
+  orchestratorHealth: null,
+  isSubmitting: false,
+  errorMessage: null,
 
   setPresence: (presence) => {
     if (get().presence === presence) return
-    const actor = 'Giovani · demonstração'
-    const labels: Record<PresenceMode, string> = {
-      listening: 'ouvindo',
-      thinking: 'pensando',
-      working: 'trabalhando',
-      awaiting_approval: 'aguardando aprovação',
-    }
-    const event: TimelineEvent = {
-      id: makeId(),
-      occurredAt: now(),
-      actor,
-      action: `Mudou o estado para ${labels[presence]}`,
-      result: 'Alteração local de demonstração.',
-    }
+    const event = timelineEvent(
+      'Giovani · demonstração',
+      `Mudou o estado para ${presenceLabels[presence]}`,
+      'Alteração local de demonstração.',
+    )
     set((state) => ({ presence, timeline: [event, ...state.timeline].slice(0, 8) }))
   },
 
-  submitObjective: (objective) => {
+  refreshHealth: async () => {
+    try {
+      const health: OrchestratorHealth = await getOrchestratorHealth()
+      set({ orchestratorHealth: health })
+    } catch {
+      set({ orchestratorHealth: null })
+    }
+  },
+
+  submitObjective: async (objective) => {
     const cleanObjective = objective.trim()
-    if (!cleanObjective) return
-    const decision = classifyObjective(cleanObjective)
-    const taskId = makeId()
-    const taskCost = decision.difficulty === 'high' ? 0.072 : decision.difficulty === 'medium' ? 0.039 : 0.018
-    const needsApproval = decision.risk === 'high'
-    const assigned =
-      decision.formation === 'solo'
-        ? ['Aria']
-        : decision.formation === 'duo'
-          ? ['Aria', 'Noa']
-          : ['Aria', 'Noa', 'Eli']
-    const task: Task = {
-      id: taskId,
-      objective: cleanObjective,
-      assignees: assigned,
-      status: needsApproval ? 'waiting_approval' : 'running',
-      evidence: needsApproval
-        ? 'Plano aguardando revisão simulada. Nenhuma ação foi executada.'
-        : 'Plano de trabalho gerado localmente. Nenhum agente real foi iniciado.',
-      createdAt: now(),
-      estimatedCostUsd: taskCost,
-      decision,
-    }
-    const event: TimelineEvent = {
-      id: makeId(),
-      occurredAt: now(),
-      actor: 'System One · simulado',
-      action: 'Classificou um novo objetivo',
-      result: `${decision.category} · risco ${decision.risk} · confiança ${Math.round(decision.confidence * 100)}%.`,
-    }
-    const approval: Approval | null = needsApproval
-      ? {
-          id: makeId(),
-          taskId,
-          title: 'Revisar plano de risco elevado',
-          description: 'A classificação local sinalizou uma ação sensível. Nenhuma ferramenta foi chamada.',
-          requestedBy: 'System One · simulado',
-          status: 'pending',
-          createdAt: now(),
-        }
-      : null
+    if (!cleanObjective || get().isSubmitting) return
+    set({
+      presence: 'thinking',
+      isSubmitting: true,
+      errorMessage: null,
+      latestDecision: null,
+      latestPlan: null,
+    })
 
-    set((state) => ({
-      presence: needsApproval ? 'awaiting_approval' : 'thinking',
-      latestDecision: decision,
-      tasks: [task, ...state.tasks].slice(0, 6),
-      approvals: approval ? [approval, ...state.approvals] : state.approvals,
-      budget: {
-        ...state.budget,
-        spentUsd: state.budget.spentUsd + taskCost,
-        lines: state.budget.lines.map((line, index) =>
-          index === 0 ? { ...line, amountUsd: line.amountUsd + taskCost } : line,
-        ),
-      },
-      timeline: [event, ...state.timeline].slice(0, 8),
-      agents: state.agents.map((agent, index) => ({
-        ...agent,
-        status: index < assigned.length ? (needsApproval ? 'waiting' : 'working') : agent.status,
-        currentTask: index < assigned.length ? cleanObjective : agent.currentTask,
-      })),
-    }))
+    let decision: SystemOneDecision | null = null
+    try {
+      const triage = await triageObjective(cleanObjective)
+      decision = triage
+      const triageActor = `System One · ${triage.provider}${triage.simulated ? ' · simulado' : ''}`
+      set((state) => ({
+        latestDecision: triage,
+        presence: 'working',
+        timeline: [
+          timelineEvent(
+            triageActor,
+            'Classificou um novo objetivo',
+            `${triage.category} · risco ${triage.risk}${triage.confidence === null ? '' : ` · confiança ${Math.round(triage.confidence * 100)}%`}.`,
+          ),
+          ...state.timeline,
+        ].slice(0, 8),
+      }))
 
-    if (!needsApproval) {
-      window.setTimeout(() => {
-        if (get().presence === 'thinking') set({ presence: 'working' })
-      }, 700)
+      const plan = await createPlan(cleanObjective, triage)
+      const taskId = makeId()
+      const needsApproval = triage.risk === 'high'
+      const tasks: Task[] = plan.tasks.map((plannedTask, index) => ({
+        id: `${taskId}-${plannedTask.id || index}`,
+        objective: plannedTask.title,
+        assignees: [agentNameForRole(plannedTask.assignee, get().agents)],
+        status: needsApproval ? 'waiting_approval' : 'running',
+        evidence: `${plan.simulated ? 'Plano simulado' : `Plano recebido de ${plan.provider}`}. Nenhuma ferramenta foi executada.`,
+        createdAt: now(),
+        estimatedCostUsd: 0,
+        decision: triage,
+        nextStep: plannedTask.nextStep,
+      }))
+      const approval: Approval | null = needsApproval
+        ? {
+            id: makeId(),
+            taskId: tasks[0]?.id,
+            title: 'Revisar plano de risco elevado',
+            description: 'O plano aguarda aprovação explícita. Nenhuma ferramenta ou ação externa foi executada.',
+            requestedBy: `System One · ${triage.provider}`,
+            status: 'pending',
+            createdAt: now(),
+          }
+        : null
+      const planActor = `System Two · ${plan.provider}${plan.simulated ? ' · simulado' : ''}`
+      const planResult = plan.costUsd === null ? plan.model ?? 'sem custo informado' : `${plan.costUsd.toFixed(6)} USD informado pela API`
+      set((state) => ({
+        presence: needsApproval ? 'awaiting_approval' : 'working',
+        latestPlan: plan,
+        tasks: [...tasks, ...state.tasks].slice(0, 6),
+        approvals: approval ? [approval, ...state.approvals] : state.approvals,
+        timeline: [
+          timelineEvent(planActor, 'Preparou um plano revisável', planResult),
+          ...state.timeline,
+        ].slice(0, 8),
+        agents: state.agents.map((agent) => {
+          const assigned = tasks.some((task) => task.assignees.includes(agent.name))
+          return assigned
+            ? { ...agent, status: needsApproval ? 'waiting' : 'working', currentTask: tasks.find((task) => task.assignees.includes(agent.name))?.objective ?? agent.currentTask }
+            : agent
+        }),
+      }))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Falha inesperada ao falar com o orquestrador.'
+      const actor = decision ? `System Two · ${decision.provider}` : 'Orquestrador local'
+      set((state) => ({
+        presence: 'listening',
+        errorMessage: message,
+        timeline: [timelineEvent(actor, 'Não concluiu o pedido', message), ...state.timeline].slice(0, 8),
+      }))
+    } finally {
+      set({ isSubmitting: false })
     }
   },
 
@@ -197,13 +236,7 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
     const approval = get().approvals.find((item) => item.id === id)
     if (!approval || approval.status !== 'pending') return
     const decisionText = status === 'approved' ? 'Aprovação aceita' : 'Aprovação recusada'
-    const event: TimelineEvent = {
-      id: makeId(),
-      occurredAt: now(),
-      actor: 'Giovani · demonstração',
-      action: decisionText,
-      result: approval.title,
-    }
+    const event = timelineEvent('Giovani · demonstração', decisionText, approval.title)
     set((state) => ({
       presence: 'listening',
       approvals: state.approvals.map((item) => (item.id === id ? { ...item, status } : item)),
@@ -225,3 +258,4 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
     }))
   },
 }))
+

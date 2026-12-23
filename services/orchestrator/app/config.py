@@ -1,0 +1,70 @@
+from dataclasses import dataclass
+import os
+
+
+DEFAULT_SHELL_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
+
+
+@dataclass(frozen=True)
+class Settings:
+    system_one_provider: str = "typesafe"
+    system_one_api_key: str = ""
+    system_one_model: str = "jev-latest"
+    system_two_provider: str = "openrouter"
+    system_two_api_key: str = ""
+    system_two_model: str = ""
+    orchestrator_port: int = 8000
+    shell_origins: tuple[str, ...] = DEFAULT_SHELL_ORIGINS
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        raw_port = os.getenv("ORCHESTRATOR_PORT", "8000")
+        try:
+            port = int(raw_port)
+        except ValueError as exc:
+            raise ValueError("ORCHESTRATOR_PORT deve ser um número inteiro.") from exc
+        if not 1 <= port <= 65535:
+            raise ValueError("ORCHESTRATOR_PORT deve estar entre 1 e 65535.")
+
+        configured_origins = os.getenv("ORCHESTRATOR_SHELL_ORIGINS", "")
+        origins = tuple(
+            origin.strip()
+            for origin in configured_origins.split(",")
+            if origin.strip()
+        ) or DEFAULT_SHELL_ORIGINS
+        return cls(
+            system_one_provider=os.getenv("SYSTEM_ONE_PROVIDER", "typesafe").strip().lower(),
+            system_one_api_key=os.getenv("SYSTEM_ONE_API_KEY", "").strip(),
+            system_one_model=os.getenv("SYSTEM_ONE_MODEL", "jev-latest").strip(),
+            system_two_provider=os.getenv("SYSTEM_TWO_PROVIDER", "openrouter").strip().lower(),
+            system_two_api_key=os.getenv("SYSTEM_TWO_API_KEY", "").strip(),
+            system_two_model=os.getenv("SYSTEM_TWO_MODEL", "").strip(),
+            orchestrator_port=port,
+            shell_origins=origins,
+        )
+
+    @property
+    def system_one_configured(self) -> bool:
+        return (
+            self.system_one_provider == "typesafe"
+            and bool(self.system_one_api_key)
+            and bool(self.system_one_model)
+        )
+
+    @property
+    def system_two_configured(self) -> bool:
+        return (
+            self.system_two_provider == "openrouter"
+            and bool(self.system_two_api_key)
+            and bool(self.system_two_model)
+        )
+
+    @property
+    def mode(self) -> str:
+        configured = (self.system_one_configured, self.system_two_configured)
+        if all(configured):
+            return "real"
+        if any(configured):
+            return "partial"
+        return "simulated"
+

@@ -6,26 +6,30 @@
 - A interface do assistente é a tela principal fora do Chromium. O Chromium será uma ferramenta de navegação dos agentes, sem funcionar como ambiente principal de trabalho.
 - Skills ocupam o lugar de programas tradicionais. Vários assistentes devem compartilhar estado em um ambiente com permissões governadas.
 - A interface usa React, TypeScript, Tailwind CSS, Zustand e componentes no estilo shadcn/ui. A casca Tauri será preparada em uma etapa posterior.
-- O orquestrador será em Python. MCP integra ferramentas e dados verticalmente. A2A coordena agentes horizontalmente.
+- O orquestrador é em Python. MCP integra ferramentas e dados verticalmente. A2A coordena agentes horizontalmente.
 - System One classifica tipo, dificuldade, risco e modalidade, recomenda capacidade suficiente e dimensiona a formação de agentes. Regras determinísticas permanecem em código. Baixa confiança deve escalar para System Two ou para o Giovani.
-- System Two realiza raciocínio e trabalho com agentes, por meio de um provedor selecionado em etapa posterior.
+- System Two prepara raciocínio e planos com agentes por meio de um provedor selecionado.
 - O instalador futuro deve pedir credenciais por papel, identificadas como “API System One” e “API System Two”. Esta etapa não coleta nem armazena chaves.
 - A identidade visual usa cinzas quentes e âmbar, texto branco quente, tipografia sem serifa e uma presença visual do assistente que muda conforme o estado.
 - Agentes recebem permissões delimitadas, sem credenciais brutas. Ações sensíveis passam por aprovação e devem ser auditáveis e reversíveis quando possível. Conteúdo de páginas, arquivos e outros agentes é dado, não ordem automática.
 - A licença do repositório é MIT.
 
-## Propostas desta fundação
+## Implementação atual
 
-- Os contratos TypeScript em `packages/protocol` servem de ponto de partida compartilhado entre a shell e o futuro orquestrador.
-- A shell mantém estado de demonstração em Zustand e gera decisões System One determinísticas no cliente para tornar os fluxos revisáveis sem rede.
-- Aprovações simuladas mudam apenas o estado local da interface e criam eventos de demonstração.
-- As recomendações de modelo e os valores de orçamento são rótulos e estimativas fictícias, sem correspondência garantida a preços ou serviços reais.
-- A organização em workspaces npm mantém a interface e os contratos no mesmo repositório.
+- `apps/shell` chama somente o servidor local de `services/orchestrator` em `/health`, `/triage` e `/plan`. Nenhuma chave é compilada no cliente.
+- O adaptador System One usa TypeSafe/Jev por `POST https://api.typesafe.ai/v1/systemone`, com perguntas `noul` para categoria, dificuldade e risco.
+- O adaptador System Two usa OpenRouter chat completions com o modelo definido em `SYSTEM_TWO_MODEL`, solicita JSON e valida resumo, tarefas, responsáveis e próximos passos antes de responder.
+- O fluxo usa servidor e cliente HTTP da biblioteca padrão, com timeout curto, sem retry, sem logs de chave ou corpo upstream, e sem execução de ferramenta. Erros do provedor não devolvem a resposta bruta à shell.
+- Sem chave/configuração, cada etapa usa fallback local identificado por `simulated: true`. A configuração pode estar parcial, então uma etapa pode ser real e a outra simulada.
+- Chaves residem no `.env` ignorado na raiz e só são lidas pelo processo Python. Quando configurado, o objetivo pode ser enviado a serviços externos. Não submeta conteúdo sensível sem avaliar as políticas desses provedores.
+- Probabilidades `noul` são expostas quando fornecidas pelo TypeSafe. O campo de confiança usa o maior escore de categoria selecionado e não é uma medida de segurança calibrada. Créditos TypeSafe não são apresentados como dólares.
+- Custos e créditos são mostrados na unidade retornada pelo provedor. O orçamento visual permanece demonstrativo, sem controlar limites reais de conta.
+- Os contratos compartilhados entre a shell e a API estão descritos em `packages/protocol` e validados pelo servidor Python.
 
 ## Limites conhecidos
 
-- O protótipo não é um sistema operacional, não inicializa Linux e não usa Tauri.
-- Não existe orquestrador Python executável, integração de modelos, agente real, MCP, A2A, Chromium controlado, memória persistente, política de permissões ou rollback.
-- Os dados desaparecem ao recarregar a página. Não há login, chamadas externas, chaves ou telemetria.
-- Classificação, confiança, equipe e custos são simulações locais. Não devem ser usados para decisões reais de segurança ou orçamento.
-- A cópia local começa sem o commit inicial do repositório remoto, pois o acesso DNS ao GitHub falhou. Antes de qualquer push será preciso buscar e reconciliar o histórico remoto e os arquivos iniciais, com aprovação do Giovani.
+- O projeto ainda não é sistema operacional, não inicializa Linux e não usa Tauri.
+- Não há agente executor, MCP, A2A, memória persistente, política de permissões executável, trilha persistente ou rollback.
+- Tarefas e aprovações são estados de interface em memória. Aprovar um item não dispara execução de ferramenta.
+- A classificação simulada é heurística demonstrativa e não é adequada a decisões reais de segurança. A triagem externa também não substitui julgamento humano.
+- Não há integração de contas, login, telemetria nem chamada automática a provedor enquanto não houver credenciais e modelo configurados.

@@ -47,6 +47,7 @@ export interface Task {
   createdAt: string
   estimatedCostUsd: number
   decision?: SystemOneDecision
+  nextStep?: string
 }
 
 export interface Approval {
@@ -79,14 +80,56 @@ export interface SystemOneRecommendation {
 }
 
 export interface SystemOneDecision {
-  simulated: true
+  simulated: boolean
+  provider: string
+  model: string | null
+  costUsd: number | null
+  providerCost: number | null
+  costUnit: string | null
+  usage: Record<string, number>
   category: TaskCategory
   difficulty: Difficulty
   risk: RiskLevel
-  confidence: number
+  confidence: number | null
+  probabilities: Record<string, number>
   formation: TeamFormation
   rationale: string
   recommendations: SystemOneRecommendation[]
+}
+
+export interface PlanTask {
+  id: string
+  title: string
+  assignee: string
+  nextStep: string
+}
+
+export interface PlanResponse {
+  simulated: boolean
+  provider: string
+  model: string | null
+  costUsd: number | null
+  providerCost: number | null
+  costUnit: string | null
+  usage: Record<string, number>
+  summary: string
+  tasks: PlanTask[]
+  nextSteps: string[]
+}
+
+export interface ProviderHealth {
+  provider: string
+  model: string | null
+  configured: boolean
+}
+
+export interface OrchestratorHealth {
+  status: 'ok'
+  mode: 'simulated' | 'partial' | 'real'
+  providers: {
+    system_one: ProviderHealth
+    system_two: ProviderHealth
+  }
 }
 
 export interface TimelineEvent {
@@ -105,4 +148,8 @@ export interface DaimonState {
   budget: SessionBudget
   timeline: TimelineEvent[]
   latestDecision: SystemOneDecision | null
+  latestPlan: PlanResponse | null
+  orchestratorHealth: OrchestratorHealth | null
+  isSubmitting: boolean
+  errorMessage: string | null
 }

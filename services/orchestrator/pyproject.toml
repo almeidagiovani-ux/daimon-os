@@ -1,0 +1,11 @@
+[project]
+name = "daimon-orchestrator"
+version = "0.1.0"
+description = "API local do Daimon OS para triagem e planejamento"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.daimon-orchestrator]
+http-server = "http.server.ThreadingHTTPServer"
+http-client = "urllib.request"
+test-runner = "unittest"

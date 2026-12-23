@@ -1,0 +1,116 @@
+from typing import Any
+
+
+CATEGORIES = {"creation", "research", "analysis", "operations", "general"}
+DIFFICULTIES = {"low", "medium", "high"}
+RISKS = {"low", "medium", "high"}
+FORMATIONS = {"solo", "duo", "team", "council"}
+
+
+class ContractError(ValueError):
+    pass
+
+
+def object_value(value: Any, label: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ContractError(f"{label} deve ser um objeto JSON.")
+    return value
+
+
+def text_value(value: Any, label: str, maximum: int, minimum: int = 1) -> str:
+    if not isinstance(value, str):
+        raise ContractError(f"{label} deve ser texto.")
+    clean = value.strip()
+    if not minimum <= len(clean) <= maximum:
+        raise ContractError(f"{label} deve ter entre {minimum} e {maximum} caracteres.")
+    return clean
+
+
+def number_value(value: Any, label: str, minimum: float = 0, maximum: float | None = None) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ContractError(f"{label} deve ser um número.")
+    number = float(value)
+    if number < minimum or (maximum is not None and number > maximum):
+        raise ContractError(f"{label} está fora do intervalo permitido.")
+    return number
+
+
+def string_list(value: Any, label: str, maximum_items: int) -> list[str]:
+    if not isinstance(value, list) or not 1 <= len(value) <= maximum_items:
+        raise ContractError(f"{label} deve conter entre 1 e {maximum_items} itens.")
+    return [text_value(item, label, 240) for item in value]
+
+
+def validate_triage(value: Any) -> dict[str, Any]:
+    data = object_value(value, "triage")
+    for field, allowed in (("category", CATEGORIES), ("difficulty", DIFFICULTIES), ("risk", RISKS), ("formation", FORMATIONS)):
+        if data.get(field) not in allowed:
+            raise ContractError(f"triage.{field} não pertence ao contrato suportado.")
+    if not isinstance(data.get("simulated"), bool):
+        raise ContractError("triage.simulated deve ser booleano.")
+    provider = text_value(data.get("provider"), "triage.provider", 80)
+    model = data.get("model")
+    if model is not None:
+        model = text_value(model, "triage.model", 120)
+    confidence = number_value(data.get("confidence"), "triage.confidence", 0, 1)
+    probabilities_value = object_value(data.get("probabilities", {}), "triage.probabilities")
+    probabilities: dict[str, float] = {}
+    if len(probabilities_value) > 32:
+        raise ContractError("triage.probabilities tem muitos itens.")
+    for key, probability in probabilities_value.items():
+        probabilities[text_value(key, "probability key", 80)] = number_value(probability, "probability", 0, 1) or 0.0
+    recommendations_value = data.get("recommendations")
+    if not isinstance(recommendations_value, list) or not 1 <= len(recommendations_value) <= 4:
+        raise ContractError("triage.recommendations deve conter entre 1 e 4 itens.")
+    recommendations = []
+    for item in recommendations_value:
+        recommendation = object_value(item, "recommendation")
+        recommendations.append({
+            "role": text_value(recommendation.get("role"), "recommendation.role", 80),
+            "model": text_value(recommendation.get("model"), "recommendation.model", 80),
+            "reason": text_value(recommendation.get("reason"), "recommendation.reason", 240),
+        })
+    usage_value = object_value(data.get("usage", {}), "triage.usage")
+    usage = {text_value(key, "usage key", 80): number_value(count, "usage", 0) or 0 for key, count in usage_value.items()}
+    return {
+        "simulated": data["simulated"],
+        "provider": provider,
+        "model": model,
+        "costUsd": number_value(data.get("costUsd"), "triage.costUsd"),
+        "providerCost": number_value(data.get("providerCost"), "triage.providerCost"),
+        "costUnit": data.get("costUnit") if isinstance(data.get("costUnit"), str) else None,
+        "usage": usage,
+        "category": data["category"],
+        "difficulty": data["difficulty"],
+        "risk": data["risk"],
+        "confidence": confidence,
+        "probabilities": probabilities,
+        "formation": data["formation"],
+        "rationale": text_value(data.get("rationale"), "triage.rationale", 600),
+        "recommendations": recommendations,
+    }
+
+
+def validate_plan_content(value: Any) -> dict[str, Any]:
+    data = object_value(value, "plan")
+    tasks_value = data.get("tasks")
+    if not isinstance(tasks_value, list) or not 1 <= len(tasks_value) <= 6:
+        raise ContractError("plan.tasks deve conter entre 1 e 6 itens.")
+    tasks = []
+    for index, item in enumerate(tasks_value):
+        task = object_value(item, "plan task")
+        tasks.append({
+            "id": text_value(task.get("id", f"task-{index + 1}"), "task.id", 50),
+            "title": text_value(task.get("title"), "task.title", 180),
+            "assignee": text_value(task.get("assignee"), "task.assignee", 80),
+            "nextStep": text_value(task.get("nextStep", task.get("next_step")), "task.nextStep", 240),
+        })
+    next_steps_raw = data.get("nextSteps", data.get("next_steps"))
+    return {
+        "summary": text_value(data.get("summary"), "plan.summary", 600),
+        "tasks": tasks,
+        "nextSteps": string_list(next_steps_raw, "plan.nextSteps", 6),
+    }
+

@@ -11,6 +11,7 @@
     "dev": "npm run dev --workspace @daimon/shell",
     "typecheck": "npm run typecheck --workspace @daimon/shell",
     "lint": "npm run lint --workspace @daimon/shell",
-    "build": "npm run build --workspace @daimon/shell"
+    "build": "npm run build --workspace @daimon/shell",
+    "verify": "services/orchestrator/.venv/Scripts/python.exe services/orchestrator/tests/test_api.py -q && npm run typecheck && npm run lint && npm run build"
   }
 }

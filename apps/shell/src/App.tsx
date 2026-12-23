@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
   Activity,
   ArrowDownRight,
@@ -64,6 +64,14 @@ const riskLabels: Record<SystemOneDecision['risk'], string> = {
   medium: 'Médio',
   high: 'Alto',
 }
+
+const formatApiCost = (amount: number) =>
+  new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6,
+  }).format(amount)
 
 const formationLabels: Record<SystemOneDecision['formation'], string> = {
   solo: 'Solo',
@@ -137,9 +145,18 @@ function App() {
   const budget = useDaimonStore((state) => state.budget)
   const timeline = useDaimonStore((state) => state.timeline)
   const latestDecision = useDaimonStore((state) => state.latestDecision)
+  const latestPlan = useDaimonStore((state) => state.latestPlan)
+  const orchestratorHealth = useDaimonStore((state) => state.orchestratorHealth)
+  const isSubmitting = useDaimonStore((state) => state.isSubmitting)
+  const errorMessage = useDaimonStore((state) => state.errorMessage)
+  const refreshHealth = useDaimonStore((state) => state.refreshHealth)
   const submitObjective = useDaimonStore((state) => state.submitObjective)
   const [objective, setObjective] = useState('')
   const [activeNav, setActiveNav] = useState('overview')
+
+  useEffect(() => {
+    void refreshHealth()
+  }, [refreshHealth])
 
   const pendingApprovals = approvals.filter((approval) => approval.status === 'pending').length
   const navItems: NavItem[] = [
@@ -158,10 +175,24 @@ function App() {
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!objective.trim()) return
-    submitObjective(objective)
-    setObjective('')
+    if (!objective.trim() || isSubmitting) return
+    void submitObjective(objective).then(() => setObjective(''))
   }
+
+  const systemOneLabel = latestDecision
+    ? latestDecision.simulated
+      ? 'System One · simulado'
+      : `System One · ${latestDecision.provider}${latestDecision.model ? ` · ${latestDecision.model}` : ''}`
+    : orchestratorHealth?.providers.system_one.configured
+      ? `System One · ${orchestratorHealth.providers.system_one.provider}`
+      : 'System One · simulado'
+  const orchestratorLabel = orchestratorHealth?.mode === 'real'
+    ? 'ORQUESTRADOR · CONECTADO'
+    : orchestratorHealth?.mode === 'partial'
+      ? 'ORQUESTRADOR · PARCIAL'
+      : orchestratorHealth?.mode === 'simulated'
+        ? 'ORQUESTRADOR · SIMULADO'
+        : 'ORQUESTRADOR · INDISPONÍVEL'
 
   const demoPrompts = [
     'Organize as próximas etapas deste projeto',
@@ -204,7 +235,7 @@ function App() {
         <div className="sidebar-bottom">
           <div className="sidebar-local-card">
             <span className="local-shield"><ShieldCheck size={16} /></span>
-            <div><strong>Sessão local</strong><small>Sem serviços conectados</small></div>
+            <div><strong>Orquestrador local</strong><small>{orchestratorHealth ? orchestratorHealth.mode === 'real' ? 'Dois provedores configurados' : orchestratorHealth.mode === 'partial' ? 'Configuração parcial' : 'Fallback simulado' : 'Serviço indisponível'}</small></div>
             <span className="local-indicator" />
           </div>
           <button className="nav-item help-link" onClick={() => navigateTo('limits')}>
@@ -222,7 +253,7 @@ function App() {
         <header className="topbar">
           <div className="breadcrumb"><span>Espaço local</span><ChevronRight size={14} /><strong>Visão geral</strong></div>
           <div className="topbar-right">
-            <span className="environment-pill"><span /> PROTÓTIPO OFFLINE</span>
+            <span className="environment-pill"><span /> {orchestratorLabel}</span>
             <button className="icon-button notification-button" aria-label={`${pendingApprovals} aprovações pendentes`} onClick={() => navigateTo('approvals')}>
               <Bell size={17} />{pendingApprovals > 0 && <i />}
             </button>
@@ -248,10 +279,10 @@ function App() {
             <section className="command-card" aria-labelledby="command-heading">
               <div className="command-card-head">
                 <div className="section-kicker"><span className="kicker-line" /> NOVO OBJETIVO</div>
-                <Badge variant="muted">System One · simulado</Badge>
+                <Badge variant={latestDecision?.simulated === false ? 'success' : 'muted'}>{systemOneLabel}</Badge>
               </div>
               <h2 id="command-heading">Pode começar por aqui.</h2>
-              <p className="command-intro">Descreva o que você quer alcançar. A triagem acontece localmente nesta demonstração.</p>
+              <p className="command-intro">Descreva o que você quer alcançar. A shell envia o objetivo ao orquestrador local para triagem e planejamento.</p>
               <form onSubmit={handleSubmit} className="command-form">
                 <label className="sr-only" htmlFor="objective-input">Seu objetivo para o Daimon</label>
                 <textarea
@@ -263,12 +294,13 @@ function App() {
                   maxLength={600}
                 />
                 <div className="composer-footer">
-                  <span><LockKeyhole size={13} /> O texto fica nesta sessão local</span>
-                  <Button type="submit" disabled={!objective.trim()}>
-                    Analisar objetivo <ArrowRight size={15} />
+                  <span><LockKeyhole size={13} /> A chave permanece no servidor local</span>
+                  <Button type="submit" disabled={!objective.trim() || isSubmitting}>
+                    {isSubmitting ? 'Analisando…' : 'Analisar objetivo'} <ArrowRight size={15} />
                   </Button>
                 </div>
               </form>
+              {errorMessage && <div className="orchestrator-error" role="alert">{errorMessage}</div>}
               <div className="prompt-suggestions">
                 <span>EXPERIMENTE</span>
                 {demoPrompts.map((prompt) => (
@@ -279,14 +311,14 @@ function App() {
               <div className="decision-card" aria-live="polite">
                 <div className="decision-head">
                   <span className="decision-icon"><Activity size={15} /></span>
-                  <div><strong>{latestDecision ? 'Triagem local concluída' : 'Triagem pronta para demonstrar'}</strong><small>{latestDecision ? 'Resultado heurístico, sem modelo conectado' : 'Uma classificação local será exibida após o envio'}</small></div>
-                  <span className="decision-simulated">SIM</span>
+                  <div><strong>{latestDecision ? (latestDecision.simulated ? 'Triagem simulada concluída' : 'Triagem do provedor concluída') : 'Triagem pronta para iniciar'}</strong><small>{latestDecision ? latestDecision.rationale : 'A classificação será exibida após o envio do objetivo'}</small></div>
+                  {latestDecision?.simulated && <span className="decision-simulated">SIM</span>}
                 </div>
                 <div className="decision-stats">
                   <div><span>TIPO</span><strong>{latestDecision ? categoryLabels[latestDecision.category] : '—'}</strong></div>
                   <div><span>DIFICULDADE</span><strong>{latestDecision ? difficultyLabels[latestDecision.difficulty] : '—'}</strong></div>
                   <div><span>RISCO</span><strong className={latestDecision?.risk === 'high' ? 'text-warning' : ''}>{latestDecision ? riskLabels[latestDecision.risk] : '—'}</strong></div>
-                  <div><span>CONFIANÇA</span><strong>{latestDecision ? `${Math.round(latestDecision.confidence * 100)}%` : '—'}</strong></div>
+                  <div><span>CONFIANÇA</span><strong>{latestDecision?.confidence === null || !latestDecision ? '—' : `${Math.round(latestDecision.confidence * 100)}%`}</strong></div>
                   <div><span>FORMAÇÃO</span><strong>{latestDecision ? formationLabels[latestDecision.formation] : '—'}</strong></div>
                 </div>
                 {latestDecision && (
@@ -296,11 +328,25 @@ function App() {
                     ))}
                   </div>
                 )}
+                {latestDecision?.costUsd !== null && latestDecision?.costUsd !== undefined && (
+                  <small className="provider-cost">System One informou {formatApiCost(latestDecision.costUsd)}.</small>
+                )}
+                {latestDecision?.providerCost !== null && latestDecision?.providerCost !== undefined && (
+                  <small className="provider-cost">System One informou {latestDecision.providerCost} {latestDecision.costUnit ?? 'unidades do provedor'}.</small>
+                )}
+                {latestPlan && (
+                  <div className="plan-summary">
+                    <div><strong>{latestPlan.simulated ? 'Plano demonstrativo' : `Plano · ${latestPlan.provider}${latestPlan.model ? ` · ${latestPlan.model}` : ''}`}</strong><span>{latestPlan.summary}</span></div>
+                    {latestPlan.nextSteps.length > 0 && <small>Próximo: {latestPlan.nextSteps[0]}</small>}
+                    {latestPlan.costUsd !== null && <small>Custo informado pela API: {formatApiCost(latestPlan.costUsd)}</small>}
+                    {latestPlan.providerCost !== null && <small>Custo informado pela API: {latestPlan.providerCost} {latestPlan.costUnit ?? 'unidades do provedor'}</small>}
+                  </div>
+                )}
               </div>
             </section>
           </section>
 
-          <div className="section-divider"><span>SESSÃO ATUAL</span><span>ESTADO E ATIVIDADE · TUDO SIMULADO</span></div>
+          <div className="section-divider"><span>SESSÃO ATUAL</span><span>PLANEJAMENTO LOCAL · FERRAMENTAS NÃO EXECUTADAS</span></div>
 
           <section className="middle-grid">
             <section className="panel team-panel" id="agents" aria-labelledby="team-heading">
@@ -334,7 +380,7 @@ function App() {
                       <div className="task-status-row"><Badge variant={task.status === 'waiting_approval' ? 'warning' : task.status === 'rejected' ? 'danger' : task.status === 'completed' ? 'success' : 'muted'}>{statusLabels[task.status]}</Badge><span>{formatTime(task.createdAt)}</span></div>
                       <h3>{task.objective}</h3>
                       <p>{task.evidence}</p>
-                      <div className="task-assignees"><Users size={13} /> {task.assignees.join(' · ')} <span className="task-estimate"><Wallet size={12} /> {formatCurrency(task.estimatedCostUsd)} estimado</span></div>
+                      <div className="task-assignees"><Users size={13} /> {task.assignees.join(' · ')} <span className="task-estimate"><Wallet size={12} /> {task.decision ? 'custo por tarefa indisponível' : `${formatCurrency(task.estimatedCostUsd)} estimado`}</span></div>
                     </div>
                     <button className="task-open" aria-label={`Detalhes de ${task.objective}`}><ChevronRight size={17} /></button>
                   </article>
@@ -393,7 +439,7 @@ function App() {
 
           <footer className="prototype-footer" id="limits">
             <div><span className="footer-brand-mark"><Sparkles size={14} /></span><strong>Daimon OS</strong><span>Fundação e interface de demonstração</span></div>
-            <div><span><span className="footer-status-dot" /> Sem rede na interface</span><span>Sem ferramentas · sem chaves · sem persistência</span><button onClick={() => navigateTo('overview')}>Voltar ao início <ArrowUpRight size={12} /></button></div>
+            <div><span><span className="footer-status-dot" /> Shell → API local</span><span>Sem ferramentas · chaves só no servidor · sem persistência</span><button onClick={() => navigateTo('overview')}>Voltar ao início <ArrowUpRight size={12} /></button></div>
           </footer>
         </main>
       </div>

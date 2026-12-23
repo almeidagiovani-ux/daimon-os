@@ -2,11 +2,11 @@
 
 ## 1. Interface
 
-Entregar a shell responsiva, contratos TypeScript, decisões System One simuladas, equipe, tarefas, aprovações, orçamento e linha do tempo. Esta é a etapa atual.
+Concluída como shell responsiva com contratos TypeScript, equipe, tarefas, aprovações, orçamento demonstrativo e linha do tempo.
 
-## 2. Orquestrador e APIs
+## 2. Orquestrador e provedores
 
-Criar o orquestrador Python e integrar System One e System Two depois de decidir provedores, limites de custo, privacidade, armazenamento e tratamento de credenciais.
+Implementados serviço HTTP Python local com biblioteca padrão, contratos validados, triagem TypeSafe/Jev, planejamento OpenRouter, fallbacks identificados e testes mockados. A shell consome os endpoints locais. A configuração real depende do `.env` local, das chaves do Giovani e de modelo System Two selecionado. Esta etapa não executa ferramentas.
 
 ## 3. Tauri
 
