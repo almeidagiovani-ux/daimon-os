@@ -1,0 +1,27 @@
+# Dependencies and build output
+node_modules/
+.npm-cache/
+dist/
+build/
+coverage/
+.turbo/
+.vite/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Editors and operating systems
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Tauri output when the native shell is added
+src-tauri/target/
+src-tauri/gen/

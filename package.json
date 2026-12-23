@@ -1,0 +1,16 @@
+{
+  "name": "daimon-os",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fundação e protótipo da interface do Daimon OS",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace @daimon/shell",
+    "typecheck": "npm run typecheck --workspace @daimon/shell",
+    "lint": "npm run lint --workspace @daimon/shell",
+    "build": "npm run build --workspace @daimon/shell"
+  }
+}

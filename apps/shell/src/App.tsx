@@ -1,0 +1,404 @@
+import { useState, type FormEvent, type ReactNode } from 'react'
+import {
+  Activity,
+  ArrowDownRight,
+  ArrowRight,
+  ArrowUpRight,
+  Bell,
+  Check,
+  ChevronRight,
+  CircleHelp,
+  Clock3,
+  Command,
+  FileText,
+  Inbox,
+  Layers3,
+  LockKeyhole,
+  Plus,
+  ShieldCheck,
+  Sparkles,
+  Users,
+  Wallet,
+  Workflow,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
+import type { Approval, SystemOneDecision, TaskStatus } from '@daimon/protocol'
+import { PresenceOrb } from './components/PresenceOrb'
+import { Badge } from './components/ui/badge'
+import { Button } from './components/ui/button'
+import { useDaimonStore } from './store/useDaimonStore'
+import { formatCurrency, formatTime } from './lib/utils'
+
+interface NavItem {
+  id: string
+  label: string
+  icon: LucideIcon
+  count?: number
+}
+
+const statusLabels: Record<TaskStatus, string> = {
+  queued: 'Na fila',
+  running: 'Em andamento',
+  waiting_approval: 'Aguardando aprovação',
+  completed: 'Concluída',
+  rejected: 'Recusada',
+}
+
+const categoryLabels: Record<SystemOneDecision['category'], string> = {
+  creation: 'Criação',
+  research: 'Pesquisa',
+  analysis: 'Análise',
+  operations: 'Operação',
+  general: 'Geral',
+}
+
+const difficultyLabels: Record<SystemOneDecision['difficulty'], string> = {
+  low: 'Baixa',
+  medium: 'Média',
+  high: 'Alta',
+}
+
+const riskLabels: Record<SystemOneDecision['risk'], string> = {
+  low: 'Baixo',
+  medium: 'Médio',
+  high: 'Alto',
+}
+
+const formationLabels: Record<SystemOneDecision['formation'], string> = {
+  solo: 'Solo',
+  duo: 'Dupla',
+  team: 'Equipe',
+  council: 'Conselho',
+}
+
+function SectionTitle({
+  eyebrow,
+  title,
+  trailing,
+}: {
+  eyebrow?: string
+  title: string
+  trailing?: ReactNode
+}) {
+  return (
+    <div className="section-title-row">
+      <div>
+        {eyebrow && <div className="section-eyebrow">{eyebrow}</div>}
+        <h2>{title}</h2>
+      </div>
+      {trailing}
+    </div>
+  )
+}
+
+function ApprovalRow({ approval }: { approval: Approval }) {
+  const resolveApproval = useDaimonStore((state) => state.resolveApproval)
+  const pending = approval.status === 'pending'
+  const approved = approval.status === 'approved'
+  return (
+    <article className={`approval-item ${pending ? 'approval-pending' : ''}`}>
+      <div className="approval-icon">
+        {pending ? <LockKeyhole size={17} /> : approved ? <Check size={17} /> : <X size={17} />}
+      </div>
+      <div className="approval-content">
+        <div className="approval-topline">
+          <h3>{approval.title}</h3>
+          <Badge variant={pending ? 'warning' : approved ? 'success' : 'danger'}>
+            {pending ? 'Pendente' : approved ? 'Aprovada' : 'Recusada'}
+          </Badge>
+        </div>
+        <p>{approval.description}</p>
+        <div className="approval-meta">
+          <span>{approval.requestedBy}</span>
+          <span><Clock3 size={12} /> {formatTime(approval.createdAt)}</span>
+        </div>
+        {pending && (
+          <div className="approval-actions">
+            <Button size="sm" onClick={() => resolveApproval(approval.id, 'approved')}>
+              <Check size={14} /> Aprovar
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => resolveApproval(approval.id, 'rejected')}>
+              <X size={14} /> Recusar
+            </Button>
+          </div>
+        )}
+      </div>
+    </article>
+  )
+}
+
+function App() {
+  const presence = useDaimonStore((state) => state.presence)
+  const setPresence = useDaimonStore((state) => state.setPresence)
+  const agents = useDaimonStore((state) => state.agents)
+  const tasks = useDaimonStore((state) => state.tasks)
+  const approvals = useDaimonStore((state) => state.approvals)
+  const budget = useDaimonStore((state) => state.budget)
+  const timeline = useDaimonStore((state) => state.timeline)
+  const latestDecision = useDaimonStore((state) => state.latestDecision)
+  const submitObjective = useDaimonStore((state) => state.submitObjective)
+  const [objective, setObjective] = useState('')
+  const [activeNav, setActiveNav] = useState('overview')
+
+  const pendingApprovals = approvals.filter((approval) => approval.status === 'pending').length
+  const navItems: NavItem[] = [
+    { id: 'overview', label: 'Visão geral', icon: Command },
+    { id: 'agents', label: 'Equipe', icon: Users },
+    { id: 'tasks', label: 'Tarefas', icon: Workflow },
+    { id: 'approvals', label: 'Aprovações', icon: ShieldCheck, count: pendingApprovals },
+    { id: 'memory', label: 'Memória', icon: Layers3 },
+    { id: 'inbox', label: 'Caixa de entrada', icon: Inbox },
+  ]
+
+  function navigateTo(id: string) {
+    setActiveNav(id)
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!objective.trim()) return
+    submitObjective(objective)
+    setObjective('')
+  }
+
+  const demoPrompts = [
+    'Organize as próximas etapas deste projeto',
+    'Compare duas opções para a próxima tarefa',
+  ]
+  const dateLabel = new Intl.DateTimeFormat('pt-BR', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+  }).format(new Date())
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar" aria-label="Navegação principal">
+        <button className="brand-lockup" onClick={() => navigateTo('overview')} aria-label="Daimon, início">
+          <span className="brand-mark"><span /><span /><span /></span>
+          <span className="brand-wordmark">daimon<span>os</span></span>
+          <span className="brand-version">0.1</span>
+        </button>
+        <div className="workspace-switcher">
+          <span className="workspace-avatar">G</span>
+          <span className="workspace-name"><strong>Espaço local</strong><small>Sessão de demonstração</small></span>
+          <ChevronRight size={15} />
+        </div>
+        <div className="nav-label">ESPAÇO DE TRABALHO</div>
+        <nav className="main-nav">
+          {navItems.map(({ id, label, icon: Icon, count }) => (
+            <button
+              key={id}
+              className={`nav-item ${activeNav === id ? 'active' : ''}`}
+              onClick={() => navigateTo(id)}
+              aria-current={activeNav === id ? 'page' : undefined}
+            >
+              <Icon size={17} strokeWidth={1.8} />
+              <span>{label}</span>
+              {count ? <span className="nav-count">{count}</span> : null}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="sidebar-local-card">
+            <span className="local-shield"><ShieldCheck size={16} /></span>
+            <div><strong>Sessão local</strong><small>Sem serviços conectados</small></div>
+            <span className="local-indicator" />
+          </div>
+          <button className="nav-item help-link" onClick={() => navigateTo('limits')}>
+            <CircleHelp size={17} strokeWidth={1.8} /><span>Sobre este protótipo</span>
+          </button>
+          <div className="sidebar-user">
+            <span className="user-avatar">G</span>
+            <div><strong>Giovani</strong><small>Responsável pelo espaço</small></div>
+            <button className="user-more" aria-label="Mais opções"><span>···</span></button>
+          </div>
+        </div>
+      </aside>
+
+      <div className="app-main">
+        <header className="topbar">
+          <div className="breadcrumb"><span>Espaço local</span><ChevronRight size={14} /><strong>Visão geral</strong></div>
+          <div className="topbar-right">
+            <span className="environment-pill"><span /> PROTÓTIPO OFFLINE</span>
+            <button className="icon-button notification-button" aria-label={`${pendingApprovals} aprovações pendentes`} onClick={() => navigateTo('approvals')}>
+              <Bell size={17} />{pendingApprovals > 0 && <i />}
+            </button>
+            <span className="topbar-date">{dateLabel}</span>
+          </div>
+        </header>
+
+        <main className="workspace-content" id="overview">
+          <div className="page-heading">
+            <div>
+              <div className="page-overline"><span className="heading-mark"><Sparkles size={13} /></span> BOM DIA, GIOVANI</div>
+              <h1>O que vamos <em>fazer</em> hoje?</h1>
+              <p>Um espaço compartilhado para transformar objetivos em trabalho coordenado.</p>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => navigateTo('limits')}>
+              <FileText size={15} /> Sobre esta versão
+            </Button>
+          </div>
+
+          <section className="hero-grid" aria-label="Presença e novo objetivo">
+            <PresenceOrb mode={presence} onChange={setPresence} />
+
+            <section className="command-card" aria-labelledby="command-heading">
+              <div className="command-card-head">
+                <div className="section-kicker"><span className="kicker-line" /> NOVO OBJETIVO</div>
+                <Badge variant="muted">System One · simulado</Badge>
+              </div>
+              <h2 id="command-heading">Pode começar por aqui.</h2>
+              <p className="command-intro">Descreva o que você quer alcançar. A triagem acontece localmente nesta demonstração.</p>
+              <form onSubmit={handleSubmit} className="command-form">
+                <label className="sr-only" htmlFor="objective-input">Seu objetivo para o Daimon</label>
+                <textarea
+                  id="objective-input"
+                  value={objective}
+                  onChange={(event) => setObjective(event.target.value)}
+                  placeholder="Ex.: mapeie as etapas para revisar a documentação do projeto…"
+                  rows={3}
+                  maxLength={600}
+                />
+                <div className="composer-footer">
+                  <span><LockKeyhole size={13} /> O texto fica nesta sessão local</span>
+                  <Button type="submit" disabled={!objective.trim()}>
+                    Analisar objetivo <ArrowRight size={15} />
+                  </Button>
+                </div>
+              </form>
+              <div className="prompt-suggestions">
+                <span>EXPERIMENTE</span>
+                {demoPrompts.map((prompt) => (
+                  <button key={prompt} onClick={() => setObjective(prompt)}>{prompt}<ArrowUpRight size={12} /></button>
+                ))}
+              </div>
+
+              <div className="decision-card" aria-live="polite">
+                <div className="decision-head">
+                  <span className="decision-icon"><Activity size={15} /></span>
+                  <div><strong>{latestDecision ? 'Triagem local concluída' : 'Triagem pronta para demonstrar'}</strong><small>{latestDecision ? 'Resultado heurístico, sem modelo conectado' : 'Uma classificação local será exibida após o envio'}</small></div>
+                  <span className="decision-simulated">SIM</span>
+                </div>
+                <div className="decision-stats">
+                  <div><span>TIPO</span><strong>{latestDecision ? categoryLabels[latestDecision.category] : '—'}</strong></div>
+                  <div><span>DIFICULDADE</span><strong>{latestDecision ? difficultyLabels[latestDecision.difficulty] : '—'}</strong></div>
+                  <div><span>RISCO</span><strong className={latestDecision?.risk === 'high' ? 'text-warning' : ''}>{latestDecision ? riskLabels[latestDecision.risk] : '—'}</strong></div>
+                  <div><span>CONFIANÇA</span><strong>{latestDecision ? `${Math.round(latestDecision.confidence * 100)}%` : '—'}</strong></div>
+                  <div><span>FORMAÇÃO</span><strong>{latestDecision ? formationLabels[latestDecision.formation] : '—'}</strong></div>
+                </div>
+                {latestDecision && (
+                  <div className="recommendations">
+                    {latestDecision.recommendations.map((item) => (
+                      <span key={item.role}><b>{item.role}</b>{item.model}</span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          </section>
+
+          <div className="section-divider"><span>SESSÃO ATUAL</span><span>ESTADO E ATIVIDADE · TUDO SIMULADO</span></div>
+
+          <section className="middle-grid">
+            <section className="panel team-panel" id="agents" aria-labelledby="team-heading">
+              <SectionTitle
+                eyebrow="COLABORAÇÃO"
+                title="Equipe"
+                trailing={<Button variant="ghost" size="sm" className="view-all" onClick={() => navigateTo('agents')}>Ver equipe <ArrowRight size={14} /></Button>}
+              />
+              <div className="team-summary"><span className="avatar-stack"><i>A</i><i>N</i><i>E</i></span><span>3 agentes de demonstração</span><Badge variant="success">{agents.filter((agent) => agent.status === 'working').length} em atividade</Badge></div>
+              <div className="agent-list">
+                {agents.map((agent, index) => (
+                  <article className="agent-row" key={agent.id}>
+                    <div className={`agent-avatar accent-${agent.accent}`}>{agent.name.slice(0, 1)}<i className={`agent-presence agent-${agent.status}`} /></div>
+                    <div className="agent-main"><div className="agent-title"><strong>{agent.name}</strong><span>{agent.role}</span></div><p>{agent.currentTask}</p></div>
+                    <div className="agent-cost"><strong>{formatCurrency(agent.estimatedCostUsd)}</strong><span>estimado</span></div>
+                    <span className={`agent-state state-${agent.status}`}>{agent.status === 'working' ? 'Ativo' : agent.status === 'waiting' ? 'Em espera' : 'Disponível'}</span>
+                    {index === 0 && <span className="agent-lead">COORD.</span>}
+                  </article>
+                ))}
+              </div>
+              <button className="text-action" onClick={() => navigateTo('tasks')}><Plus size={14} /> Ver como agentes podem ser associados a uma tarefa <ArrowRight size={13} /></button>
+            </section>
+
+            <section className="panel tasks-panel" id="tasks" aria-labelledby="tasks-heading">
+              <SectionTitle eyebrow="QUADRO DE TRABALHO" title="Tarefas" trailing={<Badge variant="outline">{tasks.length} na sessão</Badge>} />
+              <div className="task-list">
+                {tasks.map((task, index) => (
+                  <article className="task-card" key={task.id}>
+                    <div className="task-index">{String(index + 1).padStart(2, '0')}</div>
+                    <div className="task-main">
+                      <div className="task-status-row"><Badge variant={task.status === 'waiting_approval' ? 'warning' : task.status === 'rejected' ? 'danger' : task.status === 'completed' ? 'success' : 'muted'}>{statusLabels[task.status]}</Badge><span>{formatTime(task.createdAt)}</span></div>
+                      <h3>{task.objective}</h3>
+                      <p>{task.evidence}</p>
+                      <div className="task-assignees"><Users size={13} /> {task.assignees.join(' · ')} <span className="task-estimate"><Wallet size={12} /> {formatCurrency(task.estimatedCostUsd)} estimado</span></div>
+                    </div>
+                    <button className="task-open" aria-label={`Detalhes de ${task.objective}`}><ChevronRight size={17} /></button>
+                  </article>
+                ))}
+              </div>
+              <div className="task-board-foot"><span><span className="tiny-pulse" /> QUADRO LOCAL</span><button onClick={() => navigateTo('approvals')}>Aprovações <span>{pendingApprovals}</span></button></div>
+            </section>
+          </section>
+
+          <section className="bottom-grid">
+            <section className="panel approvals-panel" id="approvals" aria-labelledby="approvals-heading">
+              <SectionTitle
+                eyebrow="CONTROLE HUMANO"
+                title="Aprovações"
+                trailing={<Badge variant={pendingApprovals ? 'warning' : 'success'}>{pendingApprovals ? `${pendingApprovals} pendente${pendingApprovals === 1 ? '' : 's'}` : 'Em dia'}</Badge>}
+              />
+              <p className="panel-description">Decisões sensíveis aguardam sua revisão. Neste protótipo, os botões só atualizam o estado e o registro abaixo.</p>
+              <div className="approval-list">
+                {approvals.map((approval) => <ApprovalRow key={approval.id} approval={approval} />)}
+              </div>
+              {approvals.length === 0 && <div className="empty-state"><ShieldCheck size={18} /><span>Nenhuma aprovação nesta sessão.</span></div>}
+            </section>
+
+            <section className="panel budget-panel" aria-labelledby="budget-heading">
+              <SectionTitle eyebrow="LIMITE DA SESSÃO" title="Orçamento" trailing={<span className="budget-simulated"><span /> SIMULADO</span>} />
+              <div className="budget-total"><div><span>Estimativa acumulada</span><strong>{formatCurrency(budget.spentUsd)}</strong></div><div className="budget-cap"><span>Limite de demonstração</span><strong>{formatCurrency(budget.capUsd)}</strong></div></div>
+              <div className="budget-meter" role="meter" aria-label="Uso estimado do orçamento simulado" aria-valuemin={0} aria-valuemax={budget.capUsd} aria-valuenow={budget.spentUsd}><span style={{ width: `${Math.min(100, (budget.spentUsd / budget.capUsd) * 100)}%` }} /></div>
+              <div className="budget-scale"><span>0</span><span>{Math.round((budget.spentUsd / budget.capUsd) * 100)}% usado</span><span>{formatCurrency(budget.capUsd)}</span></div>
+              <div className="budget-lines">
+                {budget.lines.map((line) => (
+                  <div className="budget-line" key={line.label}><span className="budget-dot" /><span className="budget-line-label">{line.label}</span><strong>{formatCurrency(line.amountUsd)}</strong><span className="budget-share"><ArrowDownRight size={12} /> sim.</span></div>
+                ))}
+              </div>
+              <p className="budget-note"><CircleHelp size={13} /> Valores fictícios, sem cotação ou provedor real.</p>
+            </section>
+          </section>
+
+          <section className="panel timeline-panel" aria-labelledby="timeline-heading">
+            <SectionTitle eyebrow="TRILHA AUDITÁVEL · DEMONSTRAÇÃO" title="Linha do tempo" trailing={<Badge variant="outline"><span className="timeline-lock"><LockKeyhole size={11} /></span> Somente nesta sessão</Badge>} />
+            <div className="timeline-list">
+              {timeline.map((event, index) => (
+                <article className="timeline-event" key={event.id}>
+                  <span className={`timeline-mark ${index === 0 ? 'timeline-current' : ''}`}><span /></span>
+                  <time>{formatTime(event.occurredAt)}</time>
+                  <div className="timeline-description"><strong>{event.action}</strong><span>{event.result}</span></div>
+                  <div className="timeline-actor"><span className="actor-dot" />{event.actor}</div>
+                </article>
+              ))}
+            </div>
+          </section>
+
+          <section className="prepared-grid" aria-label="Áreas em preparação">
+            <article className="prepared-card" id="memory"><div className="prepared-icon"><Layers3 size={16} /></div><div><span>EM PREPARAÇÃO</span><h2>Memória compartilhada</h2><p>Esta área ainda não armazena informações.</p></div><ArrowRight size={15} /></article>
+            <article className="prepared-card" id="inbox"><div className="prepared-icon"><Inbox size={16} /></div><div><span>EM PREPARAÇÃO</span><h2>Caixa de entrada</h2><p>Nenhuma conta ou serviço está conectado.</p></div><ArrowRight size={15} /></article>
+          </section>
+
+          <footer className="prototype-footer" id="limits">
+            <div><span className="footer-brand-mark"><Sparkles size={14} /></span><strong>Daimon OS</strong><span>Fundação e interface de demonstração</span></div>
+            <div><span><span className="footer-status-dot" /> Sem rede na interface</span><span>Sem ferramentas · sem chaves · sem persistência</span><button onClick={() => navigateTo('overview')}>Voltar ao início <ArrowUpRight size={12} /></button></div>
+          </footer>
+        </main>
+      </div>
+    </div>
+  )
+}
+
+export default App
