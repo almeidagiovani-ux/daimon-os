@@ -23,6 +23,7 @@ if ($LASTEXITCODE -ne 0 -or $pyInstallerVersion.Trim() -ne '6.22.3') {
 
 python -m PyInstaller --clean --noconfirm --onefile --windowed --name $binaryName `
   --distpath $binaryDirectory --workpath (Join-Path $buildRoot 'work') --specpath $buildRoot `
+  --add-data "$(Join-Path $repoRoot 'skills');skills" `
   (Join-Path $repoRoot 'services\orchestrator\server.py')
 if ($LASTEXITCODE -ne 0) { throw 'Python sidecar packaging failed.' }
 

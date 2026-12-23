@@ -32,6 +32,12 @@ No app Tauri empacotado, `DAIMON_DATA_DIR` aponta para `app_data_dir` do Tauri o
 
 No modo navegador, `.env.example` e `.env` ficam na raiz, e `.env` está ignorado pelo Git. No modo desktop, o processo Tauri passa um caminho para `.env` dentro da pasta de dados do usuário. O app não cria esse arquivo. Sem chave válida e configuração necessária, a resposta é marcada `simulated: true`, sem tentativa de acesso à rede.
 
+## Skills e broker
+
+Os manifestos ficam em `skills/<nome>/skill.json`. `GET /skills` lista apenas skills válidas e informa erros de manifesto. `POST /tools/execute` recebe `skillId`, `commandId`, `parameters` tipados e `actor`; o broker valida a chamada antes de qualquer efeito. `GET /approvals` e as rotas existentes de decisão administram pedidos de ferramenta como `external_action`. Aprovar consome a autorização uma única vez e revalida o hash e as permissões do manifesto.
+
+`DAIMON_TOOL_PERMISSIONS` é uma lista separada por vírgulas. O padrão é `read_files`. Permissões ausentes, risco alto e comandos com `requiresApproval` criam pedidos em vez de executar. A pasta de trabalho é `<DAIMON_DATA_DIR>/workspace` ou o caminho de `DAIMON_WORKSPACE_DIR`. Leitura tem limite de 64 KiB e escrita, sempre aprovada, 32 KiB. A skill `public-web` só faz GET HTTP(S) público, sem login, cookies, formulários ou ações de escrita. A linha do tempo registra ator, skill, comando, parâmetros resumidos sem conteúdo e resultado.
+
 ## Executar
 
 Crie um ambiente virtual local, sem instalar pip nem baixar pacotes:

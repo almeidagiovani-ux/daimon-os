@@ -4,7 +4,7 @@ Daimon OS é um projeto open source para um sistema operacional agent-first. A v
 
 ## Estado atual
 
-A interface conversa com o orquestrador local para saúde, triagem, estimativas, planejamento, orçamento, aprovações, memórias e eventos de auditoria. Jev/TypeSafe e OpenRouter podem ser configurados pelo usuário. Sem credenciais, os fluxos usam fallback simulado. Memórias não são anexadas automaticamente aos pedidos aos provedores, e nenhum plano executa ferramentas externas.
+A interface conversa com o orquestrador local para saúde, triagem, estimativas, planejamento, orçamento, aprovações, memórias, skills e eventos de auditoria. Jev/TypeSafe e OpenRouter podem ser configurados pelo usuário. Sem credenciais, os fluxos usam fallback simulado. Memórias não são anexadas automaticamente aos pedidos aos provedores. A shell oferece comandos manuais de ferramentas pelo broker local, sujeitos às permissões e aprovações declaradas.
 
 A configuração Tauri e o ciclo do sidecar Python estão implementados. O sidecar é iniciado pelo app quando não há um orquestrador saudável na porta local 8000. Ao fechar, o app encerra somente o processo filho que iniciou. O build nativo ainda exige a toolchain Windows descrita abaixo.
 
@@ -54,6 +54,18 @@ No navegador e no servidor de desenvolvimento, o banco padrão é `data/daimon.s
 No `app:dev` Tauri, o banco e `.env` continuam em `data/` e na raiz do repositório, como no servidor de desenvolvimento atual. No app empacotado, o Rust resolve a pasta de dados do usuário com `app_data_dir` do Tauri. É possível definir um caminho absoluto alternativo pela variável de processo `DAIMON_DESKTOP_DATA_DIR`. O processo local usa o caminho selecionado para `daimon.sqlite3` e procura `.env` no mesmo diretório. O app não inclui nem cria o arquivo `.env`. Nenhum recurso de dados é listado no bundle. O diretório não é criptografado, então proteja o dispositivo e o volume que o contém.
 
 O cliente React não recebe chaves. Elas são lidas exclusivamente pelo processo Python local. Se forem configuradas, objetivos e triagens podem ser enviados ao serviço de provedor correspondente. Avalie a política de privacidade antes de enviar conteúdo sensível.
+
+## Skills e ferramentas
+
+Os manifestos declarativos ficam em `skills/<nome>/skill.json`. Cada manifesto declara comandos, parâmetros tipados, permissões (`read_files`, `write_files`, `network` ou `process`), risco, limites e aprovação. O orquestrador valida os manifestos ao iniciar. Um manifesto inválido aparece no painel de Skills e seus comandos não ficam disponíveis.
+
+O broker local é o único caminho para executar comandos. A política `DAIMON_TOOL_PERMISSIONS` lista permissões disponíveis e, por padrão, concede somente `read_files`. Risco alto, permissão ausente ou `requiresApproval` cria um pedido em Aprovações. Uma aprovação autoriza um comando uma vez. O broker verifica novamente o manifesto aprovado antes de executar e registra solicitação, decisão, execução ou erro na linha do tempo. Os resumos de auditoria omitem conteúdo de arquivo e parâmetros de URL depois de `?` ou `#`.
+
+A skill de arquivos lista e lê texto UTF-8 na pasta `workspace` ao lado do banco local, limitada a 64 KiB por leitura. Escrever arquivos tem limite de 32 KiB e exige aprovação para cada gravação. Caminhos absolutos, `..`, links, junctions e nomes conhecidos de arquivos de credenciais são recusados. O app empacotado guarda `workspace` na pasta de dados do usuário, fora do repositório e do instalador. `DAIMON_WORKSPACE_DIR` permite escolher outro diretório local.
+
+A skill de navegação faz somente GET em HTTP ou HTTPS, exige aprovação e verifica que o destino resolve para IP público. Redirecionamentos são revalidados e a conexão usa o endereço validado. Ela não envia cookies, credenciais nem formulários e aceita apenas HTML ou texto simples, com até 1 MiB e três redirecionamentos. A navegação autenticada, Chromium/CDP, computer use e execução automática por agentes ainda não existem. Os testes usam respostas de fixture e não acessam a rede.
+
+O painel Skills permite escolher um comando e informar parâmetros manualmente. Escrita e navegação aparecem primeiro como pedidos pendentes em Aprovações; após a decisão, o resultado fica visível no painel Skills. O broker não anexa memória a comandos nem envia conteúdo aos provedores.
 
 ## Interface web e orquestrador
 

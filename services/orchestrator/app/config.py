@@ -7,6 +7,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
 DEFAULT_SHELL_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
+TOOL_PERMISSION_NAMES = frozenset({"read_files", "write_files", "network", "process"})
 
 
 def _optional_nonnegative_float(name: str) -> float | None:
@@ -42,6 +43,8 @@ class Settings:
     daily_budget_usd: float = 2.00
     system_two_input_usd_per_1k_tokens: float | None = None
     system_two_output_usd_per_1k_tokens: float | None = None
+    workspace_dir: Path | None = None
+    tool_permissions: tuple[str, ...] = ("read_files",)
 
     @classmethod
     def from_env(cls, project_root: Path = PROJECT_ROOT) -> "Settings":
@@ -68,6 +71,17 @@ class Settings:
         allow_external_data_dir = os.getenv("DAIMON_ALLOW_EXTERNAL_DATA_DIR", "").strip() == "1"
         if not allow_external_data_dir and data_dir != resolved_root and resolved_root not in data_dir.parents:
             raise ValueError("DAIMON_DATA_DIR precisa ficar dentro de E:\\daimon-os.")
+        configured_workspace_dir = os.getenv("DAIMON_WORKSPACE_DIR", "").strip()
+        workspace_dir = Path(configured_workspace_dir).expanduser() if configured_workspace_dir else None
+        if workspace_dir is not None:
+            if not workspace_dir.is_absolute():
+                workspace_dir = data_dir / workspace_dir
+            workspace_dir = workspace_dir.resolve()
+        permission_values = tuple(dict.fromkeys(
+            value.strip() for value in os.getenv("DAIMON_TOOL_PERMISSIONS", "read_files").split(",") if value.strip()
+        ))
+        if any(value not in TOOL_PERMISSION_NAMES for value in permission_values):
+            raise ValueError("DAIMON_TOOL_PERMISSIONS contém uma permissão desconhecida.")
         return cls(
             system_one_provider=os.getenv("SYSTEM_ONE_PROVIDER", "typesafe").strip().lower(),
             system_one_api_key=os.getenv("SYSTEM_ONE_API_KEY", "").strip(),
@@ -82,6 +96,8 @@ class Settings:
             daily_budget_usd=_nonnegative_float("DAIMON_DAILY_BUDGET_USD", 2.00),
             system_two_input_usd_per_1k_tokens=_optional_nonnegative_float("SYSTEM_TWO_INPUT_USD_PER_1K_TOKENS"),
             system_two_output_usd_per_1k_tokens=_optional_nonnegative_float("SYSTEM_TWO_OUTPUT_USD_PER_1K_TOKENS"),
+            workspace_dir=workspace_dir,
+            tool_permissions=permission_values,
         )
 
     @property

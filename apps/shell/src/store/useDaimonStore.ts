@@ -11,6 +11,7 @@ import type {
   PresenceMode,
   SystemOneDecision,
   Task,
+  ToolExecutionResult,
 } from '@daimon/protocol'
 import {
   createMemory as createLocalMemory,
@@ -61,6 +62,7 @@ interface DaimonActions {
   selectObjectiveBudget: (objectiveId: string) => Promise<void>
   submitObjective: (objective: string) => Promise<void>
   resolveApproval: (id: string, status: Exclude<ApprovalStatus, 'pending' | 'expired'>, reason?: string) => Promise<void>
+  setLatestToolResult: (result: ToolExecutionResult | null) => void
 }
 
 function agentNameForRole(role: string) {
@@ -123,10 +125,12 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
   latestDecision: null,
   latestPlan: null,
   orchestratorHealth: null,
+  latestToolResult: null,
   isSubmitting: false,
   errorMessage: null,
 
   setPresence: (presence) => set({ presence }),
+  setLatestToolResult: (latestToolResult) => set({ latestToolResult }),
 
   refreshWorkspace: async () => {
     try {
@@ -268,6 +272,7 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
       set((state) => ({
         approvals: state.approvals.map((approval) => approval.id === id ? result.approval : approval),
         latestPlan: result.plan ?? state.latestPlan,
+        latestToolResult: result.toolResult ?? state.latestToolResult,
         errorMessage: null,
       }))
       await get().refreshWorkspace()

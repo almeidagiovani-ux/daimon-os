@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "id": "local-files",
+  "name": "Arquivos locais",
+  "description": "Lista, lê e escreve arquivos de texto somente dentro da pasta de trabalho do Daimon OS.",
+  "commands": [
+    {
+      "id": "list_directory",
+      "name": "Listar pasta",
+      "description": "Mostra os nomes e tipos dos itens de uma pasta de trabalho.",
+      "parameters": {
+        "relativePath": {
+          "type": "string",
+          "required": false,
+          "default": "",
+          "description": "Caminho relativo dentro da pasta de trabalho.",
+          "maxLength": 512
+        }
+      },
+      "permissions": ["read_files"],
+      "risk": "low",
+      "requiresApproval": false,
+      "limits": { "maxEntries": 200 }
+    },
+    {
+      "id": "read_text",
+      "name": "Ler arquivo de texto",
+      "description": "Lê um arquivo UTF-8 de até 64 KiB da pasta de trabalho.",
+      "parameters": {
+        "relativePath": {
+          "type": "string",
+          "required": true,
+          "description": "Caminho relativo do arquivo.",
+          "maxLength": 512
+        }
+      },
+      "permissions": ["read_files"],
+      "risk": "low",
+      "requiresApproval": false,
+      "limits": { "maxBytes": 65536 }
+    },
+    {
+      "id": "write_text",
+      "name": "Escrever arquivo de texto",
+      "description": "Cria ou substitui um arquivo UTF-8 de até 32 KiB. Cada gravação exige aprovação de uso único.",
+      "parameters": {
+        "relativePath": {
+          "type": "string",
+          "required": true,
+          "description": "Caminho relativo do arquivo, em uma pasta existente.",
+          "maxLength": 512
+        },
+        "content": {
+          "type": "string",
+          "required": true,
+          "description": "Conteúdo UTF-8 a gravar. O conteúdo não aparece na linha do tempo.",
+          "maxLength": 32768
+        }
+      },
+      "permissions": ["write_files"],
+      "risk": "medium",
+      "requiresApproval": true,
+      "limits": { "maxBytes": 32768 }
+    }
+  ]
+}

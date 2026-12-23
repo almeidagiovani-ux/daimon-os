@@ -23,6 +23,12 @@ EVENT_LABELS = {
     "approval_expired": "Aprovação expirada",
     "approval_superseded": "Aprovação substituída",
     "budget_updated": "Orçamento atualizado",
+    "tool_approval_requested": "Aprovação de ferramenta solicitada",
+    "tool_approval_approved": "Uso de ferramenta aprovado",
+    "tool_approval_rejected": "Uso de ferramenta recusado",
+    "tool_approval_expired": "Aprovação de ferramenta expirada",
+    "tool_executed": "Ferramenta executada",
+    "tool_error": "Erro de ferramenta",
 }
 
 
@@ -291,6 +297,19 @@ class LocalStore:
         action = decode(row["action_payload_json"])
         triage = action.get("triage") if isinstance(action, dict) else None
         triage = triage if isinstance(triage, dict) else {}
+        tool_audit = action.get("toolAudit") if isinstance(action, dict) else None
+        tool = None
+        if isinstance(tool_audit, dict) and action.get("kind") == "tool_execution":
+            tool = {
+                "skillId": tool_audit.get("skillId"),
+                "skillName": tool_audit.get("skillName"),
+                "commandId": tool_audit.get("commandId"),
+                "commandName": tool_audit.get("commandName"),
+                "parameterSummary": tool_audit.get("parameterSummary"),
+                "permissions": tool_audit.get("permissions", []),
+                "risk": tool_audit.get("risk"),
+                "singleUse": True,
+            }
         return {
             "id": row["id"],
             "type": row["type"],
@@ -310,6 +329,7 @@ class LocalStore:
             "decisionReason": row["decision_reason"],
             "createdAt": row["created_at"],
             "expiresAt": row["expires_at"],
+            "tool": tool,
         }
 
     def _approval_row(self, connection: sqlite3.Connection, approval_id: str) -> sqlite3.Row | None:
@@ -320,7 +340,7 @@ class LocalStore:
 
     def _expire_stale(self, connection: sqlite3.Connection, current_time: str) -> int:
         rows = connection.execute(
-            "SELECT id,objective_id FROM approvals WHERE status='pending' AND expires_at<=?",
+            "SELECT id,objective_id,type,action_payload_json FROM approvals WHERE status='pending' AND expires_at<=?",
             (current_time,),
         ).fetchall()
         for row in rows:
@@ -336,7 +356,13 @@ class LocalStore:
                     "UPDATE objectives SET plan_state='expired',updated_at=? WHERE id=? AND current_approval_id=? AND plan_state='pending_approval'",
                     (current_time, row["objective_id"], row["id"]),
                 )
-            self._insert_event(connection, "approval_expired", "Daimon OS", "Pedido expirou sem decisão humana.", row["objective_id"], objective_text)
+            action_payload = decode(row["action_payload_json"])
+            tool_audit = action_payload.get("toolAudit") if isinstance(action_payload, dict) else None
+            if row["type"] == "external_action" and isinstance(tool_audit, dict):
+                summary = self._tool_audit_summary(tool_audit, "aprovação expirada sem execução")
+                self._insert_event(connection, "tool_approval_expired", "Daimon OS", summary, row["objective_id"], objective_text)
+            else:
+                self._insert_event(connection, "approval_expired", "Daimon OS", "Pedido expirou sem decisão humana.", row["objective_id"], objective_text)
         return len(rows)
 
     def expire_stale_approvals(self) -> int:
@@ -396,6 +422,58 @@ class LocalStore:
         )
         row = self._approval_row(connection, approval_id)
         return self._approval_record(row)
+
+    @staticmethod
+    def _tool_audit_summary(audit: dict[str, Any], result: str) -> str:
+        skill_name = str(audit.get("skillName", audit.get("skillId", "skill")))[:100]
+        command_name = str(audit.get("commandName", audit.get("commandId", "comando")))[:100]
+        skill_id = str(audit.get("skillId", "skill"))[:80]
+        command_id = str(audit.get("commandId", "comando"))[:80]
+        parameter_summary = str(audit.get("parameterSummary", "parâmetros omitidos"))[:300]
+        return f"{skill_name} ({skill_id}) / {command_name} ({command_id}); parâmetros: {parameter_summary}; resultado: {result[:300]}"
+
+    def create_tool_approval(
+        self,
+        description: str,
+        risk: str,
+        requested_by: str,
+        action_payload: dict[str, Any],
+        tool_audit: dict[str, Any],
+    ) -> dict[str, Any]:
+        approval_id = uuid4().hex
+        created = datetime.now(timezone.utc)
+        created_at = created.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        expires_at = (created + timedelta(hours=24)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        with self._connection() as connection:
+            connection.execute(
+                "INSERT INTO approvals(id,type,objective_id,description,estimated_cost_usd,estimate_basis,risk_level,status,requested_by,created_at,expires_at,action_payload_json) VALUES(?,'external_action',NULL,?,NULL,'Sem custo de provedor estimado para esta ferramenta.',?,'pending',?,?,?,?)",
+                (approval_id, description[:1000], risk, requested_by[:80], created_at, expires_at, encode(action_payload)),
+            )
+            self._insert_event(
+                connection,
+                "tool_approval_requested",
+                requested_by,
+                self._tool_audit_summary(tool_audit, "aguardando uma aprovação de uso único"),
+            )
+            row = self._approval_row(connection, approval_id)
+        return self._approval_record(row)  # type: ignore[arg-type]
+
+    def record_tool_event(
+        self,
+        event_type: str,
+        actor: str,
+        skill_id: str,
+        command_id: str,
+        parameter_summary: str,
+        result_summary: str,
+    ) -> None:
+        if event_type not in {"tool_executed", "tool_error"}:
+            raise ValueError("Tipo de evento de ferramenta inválido.")
+        skill_id = skill_id[:80]
+        command_id = command_id[:80]
+        summary = f"skill={skill_id}; comando={command_id}; parâmetros: {parameter_summary[:300]}; resultado: {result_summary[:400]}"
+        with self._connection() as connection:
+            self._insert_event(connection, event_type, actor, summary)
 
     def prepare_plan(
         self,
@@ -583,7 +661,14 @@ class LocalStore:
                     result = {"approval": self._approval_record(updated), "action": action}
             else:
                 new_status = "approved" if decision == "approve" else "rejected"
-                event_type = "approval_approved" if decision == "approve" else "approval_rejected"
+                action = decode(row["action_payload_json"])
+                tool_audit = action.get("toolAudit") if isinstance(action, dict) else None
+                is_tool_approval = row["type"] == "external_action" and isinstance(tool_audit, dict) and action.get("kind") == "tool_execution"
+                event_type = (
+                    ("tool_approval_approved" if decision == "approve" else "tool_approval_rejected")
+                    if is_tool_approval
+                    else ("approval_approved" if decision == "approve" else "approval_rejected")
+                )
                 connection.execute(
                     "UPDATE approvals SET status=?,decided_by=?,decided_at=?,decision_reason=?,released_at=? WHERE id=? AND status='pending'",
                     (new_status, decided_by, current_time, reason, current_time if decision == "approve" else None, approval_id),
@@ -594,12 +679,16 @@ class LocalStore:
                         "UPDATE objectives SET plan_state=?,updated_at=? WHERE id=? AND current_approval_id=? AND plan_state='pending_approval'",
                         (next_plan_state, current_time, row["objective_id"], approval_id),
                     )
-                summary = f"{decided_by} {'aprovou' if decision == 'approve' else 'recusou'} o pedido."
-                if reason:
-                    summary += f" Motivo: {reason}"
+                if is_tool_approval and isinstance(tool_audit, dict):
+                    outcome = "autorização de uso único concedida" if decision == "approve" else "execução recusada sem uso da ferramenta"
+                    summary = self._tool_audit_summary(tool_audit, outcome)
+                else:
+                    summary = f"{decided_by} {'aprovou' if decision == 'approve' else 'recusou'} o pedido."
+                    if reason:
+                        summary += f" Motivo: {reason}"
                 self._insert_event(connection, event_type, decided_by, summary, row["objective_id"], row["objective"])
                 updated = self._approval_row(connection, approval_id)
-                result = {"approval": self._approval_record(updated), "action": decode(row["action_payload_json"]) if decision == "approve" else None}
+                result = {"approval": self._approval_record(updated), "action": action if decision == "approve" else None}
         if expired:
             raise StoreConflict("Este pedido expirou sem decisão.")
         if result is None:

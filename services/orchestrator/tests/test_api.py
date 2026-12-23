@@ -13,7 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.config import Settings
 from app.main import Orchestrator, server_settings
 from app.providers import ProviderError, ProviderGateway
+from app.skill_manifest import SkillRegistry
 from app.storage import LocalStore
+from app.tool_broker import ToolBroker, default_manifest_directory
 
 
 def settings(**overrides: Any) -> Settings:
@@ -552,6 +554,218 @@ class OrchestratorTests(unittest.TestCase):
         self.assertIn("não configurado", preparation["estimate"]["basis"])
         self.assertEqual(preparation["approval"]["estimatedCostUsd"], None)
         self.assertEqual(gateway.plan_calls, 0)
+
+    def test_skill_catalog_loads_valid_manifests_and_reports_invalid_ones(self) -> None:
+        skills_root = Path(self.temporary.name) / "skills"
+        valid_directory = skills_root / "local-files"
+        invalid_directory = skills_root / "broken"
+        valid_directory.mkdir(parents=True)
+        invalid_directory.mkdir(parents=True)
+        valid_manifest = default_manifest_directory() / "local-files" / "skill.json"
+        (valid_directory / "skill.json").write_bytes(valid_manifest.read_bytes())
+        (invalid_directory / "skill.json").write_text('{"schemaVersion":2}', encoding="utf-8")
+
+        registry = SkillRegistry(skills_root)
+
+        self.assertEqual(list(registry.skills), ["local-files"])
+        self.assertEqual(registry.errors[0]["manifest"], "broken/skill.json")
+        self.assertIn("schemaVersion", registry.errors[0]["message"])
+
+    def test_tools_api_lists_permissions_and_typed_commands(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        orchestrator = self.make_orchestrator(settings(workspace_dir=workspace))
+
+        status, catalog = orchestrator.handle("GET", "/skills")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(catalog["total"], 2)
+        self.assertEqual(catalog["allowedPermissions"], ["read_files"])
+        local_files = next(skill for skill in catalog["items"] if skill["id"] == "local-files")
+        write_command = next(command for command in local_files["commands"] if command["id"] == "write_text")
+        self.assertEqual(write_command["parameters"]["content"]["type"], "string")
+        self.assertTrue(write_command["requiresApproval"])
+        self.assertEqual(write_command["limits"]["maxBytes"], 32768)
+
+    def test_workspace_file_read_is_scoped_and_read_limit_is_enforced(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        workspace.mkdir()
+        (workspace / "note.txt").write_text("texto de teste", encoding="utf-8")
+        (workspace / "large.txt").write_bytes(b"x" * 65537)
+        outside = Path(self.temporary.name) / "outside.txt"
+        outside.write_text("fora da pasta", encoding="utf-8")
+        orchestrator = self.make_orchestrator(settings(workspace_dir=workspace))
+
+        status, read_result = orchestrator.handle("POST", "/tools/execute", {
+            "skillId": "local-files", "commandId": "read_text", "actor": "Giovani",
+            "parameters": {"relativePath": "note.txt"},
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(read_result["result"]["content"], "texto de teste")
+
+        _status, escaped = orchestrator.handle("POST", "/tools/execute", {
+            "skillId": "local-files", "commandId": "read_text", "actor": "Giovani",
+            "parameters": {"relativePath": "../outside.txt"},
+        })
+        self.assertEqual(escaped["status"], "error")
+        self.assertNotEqual(escaped.get("result", {}).get("content"), outside.read_text(encoding="utf-8"))
+
+        _status, oversized = orchestrator.handle("POST", "/tools/execute", {
+            "skillId": "local-files", "commandId": "read_text", "actor": "Giovani",
+            "parameters": {"relativePath": "large.txt"},
+        })
+        self.assertEqual(oversized["status"], "error")
+        events = orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]
+        self.assertGreaterEqual(sum(event["eventType"] == "tool_error" for event in events), 2)
+
+    def test_workspace_symlink_escape_is_blocked(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        workspace.mkdir()
+        outside = Path(self.temporary.name) / "outside-link.txt"
+        outside.write_text("fora da pasta", encoding="utf-8")
+        link = workspace / "shortcut.txt"
+        try:
+            link.symlink_to(outside)
+        except OSError as exc:
+            self.skipTest(f"O Windows deste ambiente não permite criar symlink de teste: {exc}")
+        orchestrator = self.make_orchestrator(settings(workspace_dir=workspace))
+
+        _status, result = orchestrator.handle("POST", "/tools/execute", {
+            "skillId": "local-files", "commandId": "read_text", "actor": "Giovani",
+            "parameters": {"relativePath": "shortcut.txt"},
+        })
+
+        self.assertEqual(result["status"], "error")
+        self.assertNotIn("fora da pasta", json.dumps(result, ensure_ascii=False))
+
+    def test_write_permission_requires_one_use_approval_and_audits_without_content(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        orchestrator = self.make_orchestrator(settings(workspace_dir=workspace))
+        secret_text = "conteudo privado de teste"
+        status, requested = orchestrator.handle("POST", "/tools/execute", {
+            "skillId": "local-files", "commandId": "write_text", "actor": "Giovani",
+            "parameters": {"relativePath": "new-note.txt", "content": secret_text},
+        })
+        approval = requested["approval"]
+        output = workspace / "new-note.txt"
+
+        self.assertEqual(status, 202)
+        self.assertEqual(approval["type"], "external_action")
+        self.assertTrue(approval["tool"]["singleUse"])
+        self.assertFalse(output.exists())
+        self.assertNotIn(secret_text, json.dumps(approval, ensure_ascii=False))
+
+        decision_status, decision = orchestrator.handle("POST", f"/approvals/{approval['id']}/approve", {
+            "decidedBy": "Giovani", "reason": "Teste local mockado",
+        })
+        self.assertEqual(decision_status, 200)
+        self.assertEqual(decision["toolResult"]["status"], "completed")
+        self.assertEqual(output.read_text(encoding="utf-8"), secret_text)
+        self.assertEqual(orchestrator.handle("POST", f"/approvals/{approval['id']}/approve", {"decidedBy": "Giovani"})[0], 409)
+
+        events = orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]
+        tool_events = [event for event in events if event["eventType"].startswith("tool_")]
+        self.assertIn("tool_approval_requested", {event["eventType"] for event in tool_events})
+        self.assertIn("tool_approval_approved", {event["eventType"] for event in tool_events})
+        self.assertIn("tool_executed", {event["eventType"] for event in tool_events})
+        self.assertTrue(all(event["actor"] == "Giovani" for event in tool_events))
+        self.assertTrue(all("local-files" in event["summary"] and "write_text" in event["summary"] for event in tool_events))
+        self.assertNotIn(secret_text, json.dumps(tool_events, ensure_ascii=False))
+
+    def test_rejected_tool_approval_never_runs_or_logs_parameters(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        orchestrator = self.make_orchestrator(settings(workspace_dir=workspace))
+        private_text = "nao registrar este corpo"
+        _status, requested = orchestrator.handle("POST", "/tools/execute", {
+            "skillId": "local-files", "commandId": "write_text", "actor": "Giovani",
+            "parameters": {"relativePath": "rejected.txt", "content": private_text},
+        })
+        approval_id = requested["approval"]["id"]
+
+        status, result = orchestrator.handle("POST", f"/approvals/{approval_id}/reject", {"decidedBy": "Giovani"})
+
+        self.assertEqual(status, 200)
+        self.assertIsNone(result["toolResult"])
+        self.assertFalse((workspace / "rejected.txt").exists())
+        events = orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]
+        rejected = next(event for event in events if event["eventType"] == "tool_approval_rejected")
+        self.assertIn("local-files", rejected["summary"])
+        self.assertIn("write_text", rejected["summary"])
+        self.assertNotIn(private_text, rejected["summary"])
+
+    def test_browser_uses_mocked_public_reader_and_refuses_non_http_scheme(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        calls: list[str] = []
+
+        def mock_fetch(url: str, _max_bytes: int, _max_redirects: int, _timeout: int) -> dict[str, Any]:
+            calls.append(url)
+            return {"url": "https://example.org/article", "title": "Fixture pública", "text": "Texto de fixture.", "bytesRead": 18}
+
+        broker = ToolBroker(self.store, workspace, manifest_directory=default_manifest_directory(), page_fetcher=mock_fetch)
+        orchestrator = Orchestrator(settings(workspace_dir=workspace), StubGateway(), store=self.store, tool_broker=broker)
+
+        _status, public_request = orchestrator.handle("POST", "/tools/execute", {
+            "skillId": "public-web", "commandId": "fetch_public_page", "actor": "Giovani",
+            "parameters": {"url": "https://example.org/article?api_key=mock-secret"},
+        })
+        self.assertEqual(public_request["status"], "approval_required")
+        self.assertNotIn("mock-secret", json.dumps(public_request["approval"], ensure_ascii=False))
+        approved_status, approved = orchestrator.handle("POST", f"/approvals/{public_request['approval']['id']}/approve", {"decidedBy": "Giovani"})
+        self.assertEqual(approved_status, 200)
+        self.assertEqual(approved["toolResult"]["result"]["text"], "Texto de fixture.")
+        self.assertEqual(calls, ["https://example.org/article?api_key=mock-secret"])
+
+        _status, unsafe_request = orchestrator.handle("POST", "/tools/execute", {
+            "skillId": "public-web", "commandId": "fetch_public_page", "actor": "Giovani",
+            "parameters": {"url": "file:///outside/secret.txt"},
+        })
+        unsafe_status, unsafe_result = orchestrator.handle(
+            "POST", f"/approvals/{unsafe_request['approval']['id']}/approve", {"decidedBy": "Giovani"}
+        )
+        self.assertEqual(unsafe_status, 200)
+        self.assertEqual(unsafe_result["toolResult"]["status"], "error")
+        self.assertEqual(calls, ["https://example.org/article?api_key=mock-secret"])
+
+    def test_file_write_utf8_byte_limit_is_checked_after_approval(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        orchestrator = self.make_orchestrator(settings(workspace_dir=workspace))
+        content = "ç" * 17000
+        _status, requested = orchestrator.handle("POST", "/tools/execute", {
+            "skillId": "local-files", "commandId": "write_text", "actor": "Giovani",
+            "parameters": {"relativePath": "large.txt", "content": content},
+        })
+        status, result = orchestrator.handle("POST", f"/approvals/{requested['approval']['id']}/approve", {"decidedBy": "Giovani"})
+        self.assertEqual(status, 200)
+        self.assertEqual(result["toolResult"]["status"], "error")
+        self.assertFalse((workspace / "large.txt").exists())
+        events = orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]
+        self.assertIn("tool_error", {event["eventType"] for event in events})
+        self.assertNotIn(content, json.dumps(events, ensure_ascii=False))
+
+    def test_changed_manifest_invalidates_a_pending_tool_approval(self) -> None:
+        workspace = Path(self.temporary.name) / "workspace"
+        skills_root = Path(self.temporary.name) / "skills"
+        local_skill = skills_root / "local-files"
+        local_skill.mkdir(parents=True)
+        manifest_path = local_skill / "skill.json"
+        manifest_path.write_bytes((default_manifest_directory() / "local-files" / "skill.json").read_bytes())
+        broker = ToolBroker(self.store, workspace, manifest_directory=skills_root)
+        orchestrator = Orchestrator(settings(workspace_dir=workspace), StubGateway(), store=self.store, tool_broker=broker)
+        _status, requested = orchestrator.handle("POST", "/tools/execute", {
+            "skillId": "local-files", "commandId": "write_text", "actor": "Giovani",
+            "parameters": {"relativePath": "changed.txt", "content": "texto de teste"},
+        })
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["description"] = "Manifesto alterado depois de pedir autorização."
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+        status, result = orchestrator.handle(
+            "POST", f"/approvals/{requested['approval']['id']}/approve", {"decidedBy": "Giovani"}
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(result["toolResult"]["status"], "error")
+        self.assertIn("manifesto mudou", result["toolResult"]["message"])
+        self.assertFalse((workspace / "changed.txt").exists())
 
 
 if __name__ == "__main__":

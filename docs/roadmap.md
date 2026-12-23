@@ -26,4 +26,4 @@ Construir a imagem Linux bootável, mínima e imutável, e um instalador genéri
 
 ## 7. Skills e governança
 
-Adicionar skills, memória compartilhada entre agentes, controles de acesso executáveis e mecanismos de rollback para ações que os suportem. As aprovações persistentes e os limites de orçamento estão implementados para o fluxo atual de planejamento.
+Implementados manifestos declarativos validados, broker local, catálogo de comandos na shell, política de permissões com `read_files` concedida por padrão, aprovação transacional de uso único e eventos auditáveis. A primeira skill opera em pasta de trabalho local com leitura UTF-8 limitada a 64 KiB e escrita de 32 KiB sob aprovação. A navegação pública é GET sem login ou cookies, com IP público validado, limite de 1 MiB e resposta mockada nos testes. Execução automática de agentes, navegação autenticada, computer use, MCP, processos e rollback seguem fora do escopo.

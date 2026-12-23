@@ -142,6 +142,19 @@ def validate_approval_decision(value: Any) -> dict[str, str | None]:
     return {"decidedBy": text_value(data["decidedBy"], "decidedBy", 80, 2), "reason": reason}
 
 
+def validate_tool_execution(value: Any) -> dict[str, Any]:
+    data = object_value(value, "tool execution")
+    if set(data) - {"skillId", "commandId", "parameters", "actor"} or not {"skillId", "commandId", "parameters"}.issubset(data):
+        raise ContractError("tool execution precisa conter skillId, commandId e parameters, e pode conter actor.")
+    parameters = object_value(data["parameters"], "parameters")
+    return {
+        "skillId": text_value(data["skillId"], "skillId", 40),
+        "commandId": text_value(data["commandId"], "commandId", 50),
+        "parameters": parameters,
+        "actor": text_value(data.get("actor", "Giovani"), "actor", 80, 2),
+    }
+
+
 def validate_plan_content(value: Any) -> dict[str, Any]:
     data = object_value(value, "plan")
     tasks_value = data.get("tasks")

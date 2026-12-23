@@ -19,6 +19,7 @@ import {
   Sparkles,
   Users,
   Wallet,
+  Wrench,
   Workflow,
   X,
   type LucideIcon,
@@ -27,6 +28,7 @@ import type { ApprovalRequest, SystemOneDecision, TaskStatus } from '@daimon/pro
 import { PresenceOrb } from './components/PresenceOrb'
 import { BudgetPanel } from './components/BudgetPanel'
 import { MemoryPanel } from './components/MemoryPanel'
+import { SkillsPanel } from './components/SkillsPanel'
 import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
 import { useDaimonStore } from './store/useDaimonStore'
@@ -104,12 +106,18 @@ function SectionTitle({
 
 function ApprovalRow({ approval }: { approval: ApprovalRequest }) {
   const resolveApproval = useDaimonStore((state) => state.resolveApproval)
+  const latestToolResult = useDaimonStore((state) => state.latestToolResult)
   const [busy, setBusy] = useState(false)
   const pending = approval.status === 'pending'
   const approved = approval.status === 'approved'
   const statusLabel = pending ? 'Pendente' : approved ? 'Aprovada' : approval.status === 'rejected' ? 'Recusada' : 'Expirada'
   const statusVariant = pending ? 'warning' : approved ? 'success' : approval.status === 'rejected' ? 'danger' : 'muted'
-  const typeLabel = approval.type === 'spend_above_limit' ? 'Gasto acima do limite' : approval.type === 'execute_plan' ? 'Continuar planejamento de risco alto' : 'Ação externa futura'
+  const typeLabel = approval.type === 'spend_above_limit'
+    ? 'Gasto acima do limite'
+    : approval.type === 'execute_plan'
+      ? 'Continuar planejamento de risco alto'
+      : approval.tool ? `${approval.tool.commandName} · uso único` : 'Ação externa futura'
+  const matchingToolResult = approval.tool && latestToolResult?.approvalId === approval.id ? latestToolResult : null
 
   async function decide(status: 'approved' | 'rejected') {
     setBusy(true)
@@ -137,19 +145,21 @@ function ApprovalRow({ approval }: { approval: ApprovalRequest }) {
           <span>Risco {approval.risk ? riskLabels[approval.risk] : '—'} · confiança {approval.confidence === null ? 'não informada' : `${Math.round(approval.confidence * 100)}%`}</span>
           <span><Clock3 size={12} /> Solicitada {formatTime(approval.createdAt)}</span>
         </div>
-        <div className="approval-cost"><strong>{approval.estimatedCostUsd === null ? 'Custo estimado não informado' : `Estimativa ${formatApiCost(approval.estimatedCostUsd)}`}</strong><span>{approval.estimateBasis}</span></div>
+        {approval.tool && <div className="approval-tool-details"><span>Skill · {approval.tool.skillName}</span><span>Comando · {approval.tool.commandName}</span><span>Parâmetros · {approval.tool.parameterSummary}</span><span>Permissões · {approval.tool.permissions.join(', ') || 'nenhuma'} · risco {riskLabels[approval.tool.risk]} · uma execução</span></div>}
+        {!approval.tool && <div className="approval-cost"><strong>{approval.estimatedCostUsd === null ? 'Custo estimado não informado' : `Estimativa ${formatApiCost(approval.estimatedCostUsd)}`}</strong><span>{approval.estimateBasis}</span></div>}
         {pending && <div className="approval-expiry">Válida até {formatTime(approval.expiresAt)} · decisão registrada como Giovani</div>}
         {!pending && <div className="approval-expiry">Decidida por {approval.decidedBy ?? 'Daimon OS'} · {approval.decidedAt ? formatTime(approval.decidedAt) : 'sem horário'}{approval.decisionReason ? ` · ${approval.decisionReason}` : ''}</div>}
         {pending && (
           <div className="approval-actions">
             <Button size="sm" disabled={busy} onClick={() => void decide('approved')}>
-              <Check size={14} /> {busy ? 'Registrando…' : 'Aprovar e continuar'}
+              <Check size={14} /> {busy ? 'Registrando…' : approval.tool ? 'Aprovar e executar uma vez' : 'Aprovar e continuar'}
             </Button>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void decide('rejected')}>
               <X size={14} /> Recusar
             </Button>
           </div>
         )}
+        {matchingToolResult && <div className="approval-tool-result"><span>{matchingToolResult.status === 'completed' ? matchingToolResult.evidence : matchingToolResult.message ?? 'A execução foi concluída.'}</span><Button type="button" variant="ghost" size="sm" onClick={() => document.getElementById('skills')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>Ver em Skills <ArrowUpRight size={12} /></Button></div>}
       </div>
     </article>
   )
@@ -209,6 +219,7 @@ function App() {
     { id: 'tasks', label: 'Tarefas', icon: Workflow },
     { id: 'approvals', label: 'Aprovações', icon: ShieldCheck, count: pendingApprovals },
     { id: 'memory', label: 'Memória', icon: Layers3 },
+    { id: 'skills', label: 'Skills', icon: Wrench },
     { id: 'inbox', label: 'Caixa de entrada', icon: Inbox },
   ]
 
@@ -457,7 +468,7 @@ function App() {
                 title="Aprovações"
                 trailing={<Badge variant={pendingApprovals ? 'warning' : 'success'}>{pendingApprovals ? `${pendingApprovals} pendente${pendingApprovals === 1 ? '' : 's'}` : 'Em dia'}</Badge>}
               />
-              <p className="panel-description">Pedidos persistidos no SQLite. Aprovar libera uma única etapa de planejamento; nenhuma ferramenta é executada por esta decisão.</p>
+              <p className="panel-description">Pedidos persistidos no SQLite. Aprovações de orçamento liberam planejamento; pedidos de ferramenta autorizam somente o comando descrito, uma vez.</p>
               <div className="approval-list">
                 {approvals.map((approval) => <ApprovalRow key={approval.id} approval={approval} />)}
               </div>
@@ -489,6 +500,8 @@ function App() {
           <section className="panel memory-panel" id="memory" aria-label="Memória local">
             <MemoryPanel />
           </section>
+
+          <SkillsPanel />
 
           <section className="prepared-grid" aria-label="Áreas em preparação">
             <article className="prepared-card" id="inbox"><div className="prepared-icon"><Inbox size={16} /></div><div><span>EM PREPARAÇÃO</span><h2>Caixa de entrada</h2><p>Nenhuma conta ou serviço está conectado.</p></div><ArrowRight size={15} /></article>

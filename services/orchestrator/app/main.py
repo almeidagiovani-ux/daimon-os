@@ -20,12 +20,14 @@ from .contracts import (
     validate_budget_settings,
     validate_memory_input,
     validate_objective_budget,
+    validate_tool_execution,
     validate_triage,
 )
 from .providers import ProviderError, ProviderGateway
 from .storage import LocalStore, StoreConflict, StoreNotFound
+from .tool_broker import ToolBroker
 
-MAX_REQUEST_BYTES = 64_000
+MAX_REQUEST_BYTES = 160_000
 
 
 def load_local_env(path: Path) -> None:
@@ -62,6 +64,7 @@ class Orchestrator:
         settings: Settings,
         gateway: ProviderGateway | None = None,
         store: LocalStore | None = None,
+        tool_broker: ToolBroker | None = None,
     ) -> None:
         self.settings = settings
         self.gateway = gateway or ProviderGateway(settings)
@@ -69,6 +72,12 @@ class Orchestrator:
             settings.database_path,
             settings.default_objective_budget_usd,
             settings.daily_budget_usd,
+        )
+        workspace_directory = settings.workspace_dir or (self.store.database_path.parent / "workspace")
+        self.tool_broker = tool_broker or ToolBroker(
+            self.store,
+            workspace_directory,
+            allowed_permissions=settings.tool_permissions,
         )
 
     @staticmethod
@@ -104,6 +113,12 @@ class Orchestrator:
                         },
                     },
                 }
+            if method == "GET" and path == "/skills":
+                return 200, self.tool_broker.list_skills()
+            if method == "POST" and path == "/tools/execute":
+                request = validate_tool_execution(body)
+                result = self.tool_broker.execute(request, request["actor"])
+                return (202 if result["status"] == "approval_required" else 200), result
             if method == "GET" and path == "/timeline":
                 limit, offset = self._page(query)
                 return 200, self.store.list_events(limit, offset)
@@ -142,6 +157,7 @@ class Orchestrator:
                     decision_match.group(1), decision, decision_data["decidedBy"], decision_data["reason"]
                 )
                 plan: dict[str, Any] | None = None
+                tool_result: dict[str, Any] | None = None
                 action = result["action"]
                 if decision == "approve" and isinstance(action, dict) and action.get("objectiveId"):
                     objective_id = action["objectiveId"]
@@ -156,7 +172,9 @@ class Orchestrator:
                     plan["estimateBasis"] = objective_record["estimateBasis"] if objective_record else "Estimativa não disponível."
                     self.store.save_plan(objective_id, plan, action["triage"])
                     result["approval"] = self.store.get_approval(decision_match.group(1)) or result["approval"]
-                return 200, {"approval": result["approval"], "plan": plan}
+                elif decision == "approve" and isinstance(action, dict) and action.get("kind") == "tool_execution":
+                    tool_result = self.tool_broker.execute_approved(action, decision_data["decidedBy"], decision_match.group(1))
+                return 200, {"approval": result["approval"], "plan": plan, "toolResult": tool_result}
             if method == "GET" and path == "/memories":
                 limit, offset = self._page(query)
                 memory_type = query.get("type", [None])[0]

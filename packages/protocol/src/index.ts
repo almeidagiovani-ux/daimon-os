@@ -110,6 +110,76 @@ export interface ApprovalRequest {
   decisionReason: string | null
   createdAt: string
   expiresAt: string
+  tool?: ToolApprovalInfo | null
+}
+
+export interface ToolApprovalInfo {
+  skillId: string
+  skillName: string
+  commandId: string
+  commandName: string
+  parameterSummary: string
+  permissions: ToolPermission[]
+  risk: RiskLevel
+  singleUse: true
+}
+
+export type ToolPermission = 'read_files' | 'write_files' | 'network' | 'process'
+
+export interface SkillParameter {
+  type: 'string' | 'integer' | 'number' | 'boolean'
+  required: boolean
+  default?: unknown
+  description: string
+  maxLength?: number
+  minLength?: number
+  minimum?: number
+  maximum?: number
+  enum?: unknown[]
+}
+
+export interface SkillCommand {
+  id: string
+  name: string
+  description: string
+  parameters: Record<string, SkillParameter>
+  permissions: ToolPermission[]
+  risk: RiskLevel
+  requiresApproval: boolean
+  limits: Record<string, number>
+}
+
+export interface SkillManifest {
+  id: string
+  name: string
+  description: string
+  commands: SkillCommand[]
+}
+
+export interface SkillsCatalog {
+  items: SkillManifest[]
+  total: number
+  errors: Array<{ manifest: string; message: string }>
+  allowedPermissions: ToolPermission[]
+  workspace: string
+}
+
+export interface ToolExecutionResult {
+  status: 'completed' | 'approval_required' | 'error'
+  skillId: string
+  commandId: string
+  approvalId?: string
+  result?: unknown
+  evidence?: string
+  message?: string
+  approval?: ApprovalRequest
+}
+
+export interface ToolExecutionRequest {
+  skillId: string
+  commandId: string
+  parameters: Record<string, unknown>
+  actor?: string
 }
 
 export interface CostEstimate {
@@ -154,6 +224,7 @@ export type PlanPreparation =
 export interface ApprovalDecisionResult {
   approval: ApprovalRequest
   plan: PlanResponse | null
+  toolResult?: ToolExecutionResult | null
 }
 
 export interface SystemOneRecommendation {
@@ -246,6 +317,7 @@ export interface DaimonState {
   latestDecision: SystemOneDecision | null
   latestPlan: PlanResponse | null
   orchestratorHealth: OrchestratorHealth | null
+  latestToolResult: ToolExecutionResult | null
   isSubmitting: boolean
   errorMessage: string | null
 }

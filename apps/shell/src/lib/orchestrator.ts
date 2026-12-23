@@ -10,8 +10,11 @@ import type {
   PlanPreparation,
   PlanResponse,
   PersistedObjective,
+  SkillsCatalog,
   SystemOneDecision,
   TimelineEvent,
+  ToolExecutionRequest,
+  ToolExecutionResult,
 } from '@daimon/protocol'
 
 const baseUrl = (import.meta.env.VITE_ORCHESTRATOR_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '')
@@ -92,6 +95,14 @@ export function decideApproval(id: string, decision: 'approve' | 'reject', reaso
     decidedBy: 'Giovani',
     reason,
   })
+}
+
+export function listSkills() {
+  return requestJson<SkillsCatalog>('/skills')
+}
+
+export function executeTool(request: ToolExecutionRequest) {
+  return requestJson<ToolExecutionResult>('/tools/execute', 'POST', request)
 }
 
 export function listMemories(limit = 50, offset = 0) {

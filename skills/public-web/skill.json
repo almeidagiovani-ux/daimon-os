@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "public-web",
+  "name": "Navegação pública",
+  "description": "Busca páginas públicas sem login, cookies de conta, formulários ou ações de escrita.",
+  "commands": [
+    {
+      "id": "fetch_public_page",
+      "name": "Buscar página pública",
+      "description": "Faz uma requisição GET a uma URL HTTP(S) pública e extrai título e texto essencial.",
+      "parameters": {
+        "url": {
+          "type": "string",
+          "required": true,
+          "description": "URL pública HTTP ou HTTPS, sem credenciais.",
+          "maxLength": 2048
+        }
+      },
+      "permissions": ["network"],
+      "risk": "medium",
+      "requiresApproval": true,
+      "limits": { "maxBytes": 1048576, "maxRedirects": 3, "timeoutSeconds": 8 }
+    }
+  ]
+}
