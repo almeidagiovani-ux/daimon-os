@@ -4,9 +4,9 @@ O Daimon OS é um projeto open source para um sistema operacional agent-first. A
 
 ## Estado atual
 
-A shell React chama um orquestrador Python local para `/health`, `/triage` e `/plan`. O adaptador System One para Jev/TypeSafe e o adaptador System Two para OpenRouter estão implementados. Sem as chaves locais, os dois fluxos respondem em modo simulado e a interface identifica essa condição. O plano é apresentado para revisão. Nenhuma ferramenta externa é executada.
+A shell React chama um orquestrador Python local para saúde, triagem e planejamento. Os adaptadores Jev/TypeSafe e OpenRouter estão implementados. Sem as chaves locais, os dois fluxos respondem em modo simulado e a interface identifica essa condição. Objetivos, triagens, planos, memórias e eventos de auditoria são persistidos em SQLite local. A memória não é incluída automaticamente em solicitações aos provedores. O plano é apresentado para revisão. Nenhuma ferramenta externa é executada.
 
-Não há armazenamento persistente, agente executor, MCP, A2A, Tauri ou imagem Linux. O orçamento da sessão continua demonstrativo. Custos são exibidos na unidade indicada pelo provedor, sem misturar créditos com dólares.
+Não há agente executor, MCP, A2A, Tauri ou imagem Linux. O orçamento da sessão continua demonstrativo. Custos são exibidos na unidade indicada pelo provedor, sem misturar créditos com dólares.
 
 ## Rodar a interface e o orquestrador
 
@@ -24,20 +24,15 @@ Prepare um ambiente virtual Python dentro do repositório. O serviço usa soment
 python -m venv --without-pip services/orchestrator/.venv
 ```
 
-No PowerShell, inicie o orquestrador em uma janela:
+No PowerShell, inicie shell e orquestrador em uma linha, mantendo o processo Python em segundo plano:
 
 ```powershell
-$env:ORCHESTRATOR_PORT = "8000"
-services/orchestrator/.venv/Scripts/python.exe services/orchestrator/server.py
+Start-Process -WindowStyle Hidden -FilePath '.\services\orchestrator\.venv\Scripts\python.exe' -ArgumentList '.\services\orchestrator\server.py'; npm run dev
 ```
 
-Inicie a shell em outra janela:
+O comando inicia o orquestrador em `http://127.0.0.1:8000` e a shell em `http://127.0.0.1:5173`. A API aceita a origem local padrão. Para usar outra porta Vite, defina `ORCHESTRATOR_SHELL_ORIGINS` no processo do servidor com uma lista de origens separadas por vírgula. Para outro endereço da API, defina `VITE_ORCHESTRATOR_URL` antes de iniciar o Vite.
 
-```powershell
-npm run dev
-```
-
-O endereço padrão da shell é `http://127.0.0.1:5173` e o do orquestrador é `http://127.0.0.1:8000`. A API aceita a origem local padrão. Para usar outra porta Vite, defina `ORCHESTRATOR_SHELL_ORIGINS` no processo do servidor com uma lista de origens separadas por vírgula. Para outro endereço da API, defina `VITE_ORCHESTRATOR_URL` antes de iniciar o Vite.
+O banco é criado em `data/daimon.sqlite3`. `DAIMON_DATA_DIR` aceita um caminho relativo à raiz ou absoluto dentro do repositório. Os arquivos SQLite e auxiliares WAL estão ignorados pelo Git. O banco local não é criptografado, então a proteção do dispositivo e do volume é importante.
 
 ## Provedores e credenciais
 
@@ -66,6 +61,7 @@ npm run build
 - `apps/shell` contém a interface React, TypeScript e Tailwind, com estado Zustand e chamadas somente à API local.
 - `packages/protocol` define os contratos compartilhados entre shell e API.
 - `services/orchestrator` contém o serviço HTTP Python, os adaptadores Jev/TypeSafe e OpenRouter, e os testes mockados.
+- `data/daimon.sqlite3` é o armazenamento local, fora do controle de versão, para memórias, objetivos e linha do tempo.
 - `docs` contém as decisões de arquitetura e o roadmap.
 
 ## Licença

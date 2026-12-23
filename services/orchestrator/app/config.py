@@ -1,7 +1,10 @@
 from dataclasses import dataclass
 import os
+from pathlib import Path
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
 DEFAULT_SHELL_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
 
 
@@ -15,9 +18,10 @@ class Settings:
     system_two_model: str = ""
     orchestrator_port: int = 8000
     shell_origins: tuple[str, ...] = DEFAULT_SHELL_ORIGINS
+    data_dir: Path = DEFAULT_DATA_DIR
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls, project_root: Path = PROJECT_ROOT) -> "Settings":
         raw_port = os.getenv("ORCHESTRATOR_PORT", "8000")
         try:
             port = int(raw_port)
@@ -32,6 +36,14 @@ class Settings:
             for origin in configured_origins.split(",")
             if origin.strip()
         ) or DEFAULT_SHELL_ORIGINS
+        configured_data_dir = os.getenv("DAIMON_DATA_DIR", "data").strip() or "data"
+        data_dir = Path(configured_data_dir)
+        if not data_dir.is_absolute():
+            data_dir = project_root / data_dir
+        data_dir = data_dir.resolve()
+        resolved_root = project_root.resolve()
+        if data_dir != resolved_root and resolved_root not in data_dir.parents:
+            raise ValueError("DAIMON_DATA_DIR precisa ficar dentro de E:\\daimon-os.")
         return cls(
             system_one_provider=os.getenv("SYSTEM_ONE_PROVIDER", "typesafe").strip().lower(),
             system_one_api_key=os.getenv("SYSTEM_ONE_API_KEY", "").strip(),
@@ -41,7 +53,12 @@ class Settings:
             system_two_model=os.getenv("SYSTEM_TWO_MODEL", "").strip(),
             orchestrator_port=port,
             shell_origins=origins,
+            data_dir=data_dir,
         )
+
+    @property
+    def database_path(self) -> Path:
+        return self.data_dir / "daimon.sqlite3"
 
     @property
     def system_one_configured(self) -> bool:

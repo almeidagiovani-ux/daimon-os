@@ -1,16 +1,18 @@
 import json
 import os
+import re
+import sqlite3
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
-from .config import Settings
-from .contracts import ContractError, object_value, text_value, validate_triage
+from .config import PROJECT_ROOT, Settings
+from .contracts import ContractError, MEMORY_TYPES, object_value, text_value, validate_memory_input, validate_triage
 from .providers import ProviderError, ProviderGateway
+from .storage import LocalStore, StoreNotFound
 
-
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
 MAX_REQUEST_BYTES = 64_000
 
 
@@ -42,12 +44,32 @@ def server_settings(project_root: Path = PROJECT_ROOT) -> Settings:
 
 
 class Orchestrator:
-    def __init__(self, settings: Settings, gateway: ProviderGateway | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        gateway: ProviderGateway | None = None,
+        store: LocalStore | None = None,
+    ) -> None:
         self.settings = settings
         self.gateway = gateway or ProviderGateway(settings)
+        self.store = store or LocalStore(settings.database_path)
 
-    def handle(self, method: str, path: str, body: Any = None) -> tuple[int, dict[str, Any]]:
+    @staticmethod
+    def _page(query: dict[str, list[str]]) -> tuple[int, int]:
         try:
+            limit = int(query.get("limit", ["50"])[0])
+            offset = int(query.get("offset", ["0"])[0])
+        except ValueError as exc:
+            raise ContractError("limit e offset precisam ser números inteiros.") from exc
+        if not 1 <= limit <= 100 or offset < 0:
+            raise ContractError("limit precisa estar entre 1 e 100 e offset não pode ser negativo.")
+        return limit, offset
+
+    def handle(self, method: str, raw_path: str, body: Any = None) -> tuple[int, dict[str, Any] | None]:
+        try:
+            parsed = urlsplit(raw_path)
+            path = parsed.path.rstrip("/") or "/"
+            query = parse_qs(parsed.query)
             if method == "GET" and path == "/health":
                 return 200, {
                     "status": "ok",
@@ -65,20 +87,80 @@ class Orchestrator:
                         },
                     },
                 }
+            if method == "GET" and path == "/timeline":
+                limit, offset = self._page(query)
+                return 200, self.store.list_events(limit, offset)
+            if method == "GET" and path == "/objectives":
+                limit, offset = self._page(query)
+                return 200, self.store.list_objectives(limit, offset)
+            if method == "GET" and re.fullmatch(r"/objectives/[a-f0-9]{32}", path):
+                objective = self.store.get_objective(path.rsplit("/", 1)[1])
+                return (200, objective) if objective else (404, {"detail": "Objetivo não encontrado."})
+            if method == "GET" and path == "/memories":
+                limit, offset = self._page(query)
+                memory_type = query.get("type", [None])[0]
+                if memory_type is not None:
+                    memory_type = text_value(memory_type, "type", 40)
+                    if memory_type not in MEMORY_TYPES:
+                        raise ContractError("type de memória inválido.")
+                return 200, self.store.list_memories(limit, offset, memory_type)
+            if method == "GET" and re.fullmatch(r"/memories/[a-f0-9]{32}", path):
+                memory = self.store.get_memory(path.rsplit("/", 1)[1])
+                return (200, memory) if memory else (404, {"detail": "Memória não encontrada."})
+            if method == "POST" and path == "/memories":
+                memory = validate_memory_input(body)
+                return 201, self.store.create_memory(memory)
+            if method == "PUT" and re.fullmatch(r"/memories/[a-f0-9]{32}", path):
+                memory = validate_memory_input(body)
+                updated = self.store.update_memory(path.rsplit("/", 1)[1], memory)
+                return (200, updated) if updated else (404, {"detail": "Memória não encontrada."})
+            if method == "DELETE" and re.fullmatch(r"/memories/[a-f0-9]{32}", path):
+                deleted = self.store.delete_memory(path.rsplit("/", 1)[1])
+                return (204, None) if deleted else (404, {"detail": "Memória não encontrada."})
             if method == "POST" and path == "/triage":
                 data = object_value(body, "request")
                 objective = text_value(data.get("objective"), "objective", 600)
-                return 200, self.gateway.triage(objective)
+                objective_id = self.store.create_objective(objective)
+                try:
+                    triage = self.gateway.triage(objective)
+                except ProviderError as exc:
+                    self.store.record_provider_error(objective_id, "System One", str(exc))
+                    raise
+                triage["objectiveId"] = objective_id
+                self.store.save_triage(objective_id, triage)
+                return 200, triage
             if method == "POST" and path == "/plan":
                 data = object_value(body, "request")
                 objective = text_value(data.get("objective"), "objective", 600)
                 triage = validate_triage(data.get("triage"))
-                return 200, self.gateway.plan(objective, triage)
+                objective_id = triage.get("objectiveId")
+                if objective_id:
+                    saved = self.store.get_objective(objective_id)
+                    if saved is None:
+                        return 404, {"detail": "Objetivo persistido da triagem não encontrado."}
+                    if saved["objective"] != objective:
+                        return 409, {"detail": "O objetivo não corresponde à triagem persistida."}
+                else:
+                    objective_id = self.store.create_objective(objective)
+                    triage["objectiveId"] = objective_id
+                    self.store.save_triage(objective_id, triage)
+                try:
+                    plan = self.gateway.plan(objective, triage)
+                except ProviderError as exc:
+                    self.store.record_provider_error(objective_id, "System Two", str(exc))
+                    raise
+                plan["objectiveId"] = objective_id
+                self.store.save_plan(objective_id, plan, triage)
+                return 200, plan
             return 404, {"detail": "Rota não encontrada."}
+        except StoreNotFound as exc:
+            return 404, {"detail": str(exc)}
         except ContractError as exc:
             return 422, {"detail": str(exc)}
         except ProviderError as exc:
             return 502, {"detail": str(exc)}
+        except sqlite3.Error:
+            return 500, {"detail": "Falha no armazenamento SQLite local."}
 
 
 def handler_for(orchestrator: Orchestrator):
@@ -112,7 +194,7 @@ def handler_for(orchestrator: Orchestrator):
             self.send_response(204)
             for key, value in self._cors_headers().items():
                 self.send_header(key, value)
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Access-Control-Max-Age", "300")
             self.end_headers()
@@ -121,21 +203,37 @@ def handler_for(orchestrator: Orchestrator):
             status, payload = orchestrator.handle("GET", self.path)
             self._send(status, payload)
 
-        def do_POST(self) -> None:
+        def _read_json_body(self) -> tuple[bool, Any]:
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 self._send(400, {"detail": "Comprimento de conteúdo inválido."})
-                return
+                return False, None
             if length <= 0 or length > MAX_REQUEST_BYTES:
                 self._send(413 if length > MAX_REQUEST_BYTES else 400, {"detail": "Tamanho de solicitação inválido."})
-                return
+                return False, None
             try:
-                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                return True, json.loads(self.rfile.read(length).decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 self._send(400, {"detail": "Corpo deve ser JSON UTF-8 válido."})
+                return False, None
+
+        def do_POST(self) -> None:
+            valid, body = self._read_json_body()
+            if not valid:
                 return
             status, payload = orchestrator.handle("POST", self.path, body)
+            self._send(status, payload)
+
+        def do_PUT(self) -> None:
+            valid, body = self._read_json_body()
+            if not valid:
+                return
+            status, payload = orchestrator.handle("PUT", self.path, body)
+            self._send(status, payload)
+
+        def do_DELETE(self) -> None:
+            status, payload = orchestrator.handle("DELETE", self.path)
             self._send(status, payload)
 
         def log_message(self, _format: str, *args: Any) -> None:

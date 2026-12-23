@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import type { Approval, SystemOneDecision, TaskStatus } from '@daimon/protocol'
 import { PresenceOrb } from './components/PresenceOrb'
+import { MemoryPanel } from './components/MemoryPanel'
 import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
 import { useDaimonStore } from './store/useDaimonStore'
@@ -141,22 +142,25 @@ function App() {
   const setPresence = useDaimonStore((state) => state.setPresence)
   const agents = useDaimonStore((state) => state.agents)
   const tasks = useDaimonStore((state) => state.tasks)
+  const objectives = useDaimonStore((state) => state.objectives)
   const approvals = useDaimonStore((state) => state.approvals)
   const budget = useDaimonStore((state) => state.budget)
   const timeline = useDaimonStore((state) => state.timeline)
+  const timelineTotal = useDaimonStore((state) => state.timelineTotal)
   const latestDecision = useDaimonStore((state) => state.latestDecision)
   const latestPlan = useDaimonStore((state) => state.latestPlan)
   const orchestratorHealth = useDaimonStore((state) => state.orchestratorHealth)
   const isSubmitting = useDaimonStore((state) => state.isSubmitting)
   const errorMessage = useDaimonStore((state) => state.errorMessage)
-  const refreshHealth = useDaimonStore((state) => state.refreshHealth)
+  const refreshWorkspace = useDaimonStore((state) => state.refreshWorkspace)
+  const loadMoreTimeline = useDaimonStore((state) => state.loadMoreTimeline)
   const submitObjective = useDaimonStore((state) => state.submitObjective)
   const [objective, setObjective] = useState('')
   const [activeNav, setActiveNav] = useState('overview')
 
   useEffect(() => {
-    void refreshHealth()
-  }, [refreshHealth])
+    void refreshWorkspace()
+  }, [refreshWorkspace])
 
   const pendingApprovals = approvals.filter((approval) => approval.status === 'pending').length
   const navItems: NavItem[] = [
@@ -371,8 +375,9 @@ function App() {
             </section>
 
             <section className="panel tasks-panel" id="tasks" aria-labelledby="tasks-heading">
-              <SectionTitle eyebrow="QUADRO DE TRABALHO" title="Tarefas" trailing={<Badge variant="outline">{tasks.length} na sessão</Badge>} />
+              <SectionTitle eyebrow="QUADRO DE TRABALHO" title="Tarefas" trailing={<Badge variant="outline">{objectives.length} objetivo{objectives.length === 1 ? '' : 's'} · {tasks.length} tarefas</Badge>} />
               <div className="task-list">
+                {tasks.length === 0 && <div className="task-empty">Ainda não há tarefas de plano persistidas. Objetivos e triagens permanecem salvos mesmo sem um plano concluído.</div>}
                 {tasks.map((task, index) => (
                   <article className="task-card" key={task.id}>
                     <div className="task-index">{String(index + 1).padStart(2, '0')}</div>
@@ -419,27 +424,32 @@ function App() {
           </section>
 
           <section className="panel timeline-panel" aria-labelledby="timeline-heading">
-            <SectionTitle eyebrow="TRILHA AUDITÁVEL · DEMONSTRAÇÃO" title="Linha do tempo" trailing={<Badge variant="outline"><span className="timeline-lock"><LockKeyhole size={11} /></span> Somente nesta sessão</Badge>} />
+            <SectionTitle eyebrow="TRILHA AUDITÁVEL · SQLITE LOCAL" title="Linha do tempo" trailing={<Badge variant="outline"><span className="timeline-lock"><LockKeyhole size={11} /></span> Persistente neste dispositivo</Badge>} />
             <div className="timeline-list">
+              {timeline.length === 0 && <div className="timeline-empty">Nenhum evento registrado ainda.</div>}
               {timeline.map((event, index) => (
                 <article className="timeline-event" key={event.id}>
                   <span className={`timeline-mark ${index === 0 ? 'timeline-current' : ''}`}><span /></span>
                   <time>{formatTime(event.occurredAt)}</time>
-                  <div className="timeline-description"><strong>{event.action}</strong><span>{event.result}</span></div>
+                  <div className="timeline-description"><strong>{event.action}</strong><span>{event.result}</span>{event.objective && <small title={event.objective}>Objetivo · {event.objective}</small>}</div>
                   <div className="timeline-actor"><span className="actor-dot" />{event.actor}</div>
                 </article>
               ))}
             </div>
+            {timeline.length < timelineTotal && <Button variant="outline" size="sm" onClick={() => void loadMoreTimeline()}>Carregar eventos anteriores</Button>}
+          </section>
+
+          <section className="panel memory-panel" id="memory" aria-label="Memória local">
+            <MemoryPanel />
           </section>
 
           <section className="prepared-grid" aria-label="Áreas em preparação">
-            <article className="prepared-card" id="memory"><div className="prepared-icon"><Layers3 size={16} /></div><div><span>EM PREPARAÇÃO</span><h2>Memória compartilhada</h2><p>Esta área ainda não armazena informações.</p></div><ArrowRight size={15} /></article>
             <article className="prepared-card" id="inbox"><div className="prepared-icon"><Inbox size={16} /></div><div><span>EM PREPARAÇÃO</span><h2>Caixa de entrada</h2><p>Nenhuma conta ou serviço está conectado.</p></div><ArrowRight size={15} /></article>
           </section>
 
           <footer className="prototype-footer" id="limits">
             <div><span className="footer-brand-mark"><Sparkles size={14} /></span><strong>Daimon OS</strong><span>Fundação e interface de demonstração</span></div>
-            <div><span><span className="footer-status-dot" /> Shell → API local</span><span>Sem ferramentas · chaves só no servidor · sem persistência</span><button onClick={() => navigateTo('overview')}>Voltar ao início <ArrowUpRight size={12} /></button></div>
+            <div><span><span className="footer-status-dot" /> Shell → API local</span><span>SQLite local · memória não enviada a provedores</span><button onClick={() => navigateTo('overview')}>Voltar ao início <ArrowUpRight size={12} /></button></div>
           </footer>
         </main>
       </div>

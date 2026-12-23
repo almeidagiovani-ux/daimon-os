@@ -3,6 +3,12 @@ node_modules/
 .npm-cache/
 .pip-cache/
 .tmp/
+data/
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
 .venv/
 **/.venv/
 __pycache__/

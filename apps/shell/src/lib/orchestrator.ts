@@ -1,18 +1,23 @@
 import type {
+  MemoryInput,
+  MemoryRecord,
   OrchestratorHealth,
+  Page,
   PlanResponse,
+  PersistedObjective,
   SystemOneDecision,
+  TimelineEvent,
 } from '@daimon/protocol'
 
 const baseUrl = (import.meta.env.VITE_ORCHESTRATOR_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '')
 const requestTimeoutMs = 20_000
 
-async function requestJson<T>(path: string, body?: unknown): Promise<T> {
+async function requestJson<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), requestTimeoutMs)
   try {
     const response = await fetch(`${baseUrl}${path}`, {
-      method: body === undefined ? 'GET' : 'POST',
+      method,
       headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'omit',
@@ -46,10 +51,34 @@ export function getOrchestratorHealth() {
 }
 
 export function triageObjective(objective: string) {
-  return requestJson<SystemOneDecision>('/triage', { objective })
+  return requestJson<SystemOneDecision>('/triage', 'POST', { objective })
 }
 
 export function createPlan(objective: string, triage: SystemOneDecision) {
-  return requestJson<PlanResponse>('/plan', { objective, triage })
+  return requestJson<PlanResponse>('/plan', 'POST', { objective, triage })
+}
+
+export function listMemories(limit = 50, offset = 0) {
+  return requestJson<Page<MemoryRecord>>(`/memories?limit=${limit}&offset=${offset}`)
+}
+
+export function createMemory(memory: MemoryInput) {
+  return requestJson<MemoryRecord>('/memories', 'POST', memory)
+}
+
+export function updateMemory(id: string, memory: MemoryInput) {
+  return requestJson<MemoryRecord>(`/memories/${encodeURIComponent(id)}`, 'PUT', memory)
+}
+
+export function deleteMemory(id: string) {
+  return requestJson<null>(`/memories/${encodeURIComponent(id)}`, 'DELETE')
+}
+
+export function listObjectives(limit = 50, offset = 0) {
+  return requestJson<Page<PersistedObjective>>(`/objectives?limit=${limit}&offset=${offset}`)
+}
+
+export function listTimeline(limit = 50, offset = 0) {
+  return requestJson<Page<TimelineEvent>>(`/timeline?limit=${limit}&offset=${offset}`)
 }
 

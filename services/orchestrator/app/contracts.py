@@ -1,3 +1,4 @@
+import math
 from typing import Any
 
 
@@ -5,6 +6,7 @@ CATEGORIES = {"creation", "research", "analysis", "operations", "general"}
 DIFFICULTIES = {"low", "medium", "high"}
 RISKS = {"low", "medium", "high"}
 FORMATIONS = {"solo", "duo", "team", "council"}
+MEMORY_TYPES = {"person", "project", "preference", "decision", "fact"}
 
 
 class ContractError(ValueError):
@@ -31,8 +33,11 @@ def number_value(value: Any, label: str, minimum: float = 0, maximum: float | No
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ContractError(f"{label} deve ser um número.")
-    number = float(value)
-    if number < minimum or (maximum is not None and number > maximum):
+    try:
+        number = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise ContractError(f"{label} está fora do intervalo permitido.") from exc
+    if not math.isfinite(number) or number < minimum or (maximum is not None and number > maximum):
         raise ContractError(f"{label} está fora do intervalo permitido.")
     return number
 
@@ -46,7 +51,8 @@ def string_list(value: Any, label: str, maximum_items: int) -> list[str]:
 def validate_triage(value: Any) -> dict[str, Any]:
     data = object_value(value, "triage")
     for field, allowed in (("category", CATEGORIES), ("difficulty", DIFFICULTIES), ("risk", RISKS), ("formation", FORMATIONS)):
-        if data.get(field) not in allowed:
+        field_value = data.get(field)
+        if not isinstance(field_value, str) or field_value not in allowed:
             raise ContractError(f"triage.{field} não pertence ao contrato suportado.")
     if not isinstance(data.get("simulated"), bool):
         raise ContractError("triage.simulated deve ser booleano.")
@@ -90,6 +96,22 @@ def validate_triage(value: Any) -> dict[str, Any]:
         "formation": data["formation"],
         "rationale": text_value(data.get("rationale"), "triage.rationale", 600),
         "recommendations": recommendations,
+        "objectiveId": text_value(data["objectiveId"], "triage.objectiveId", 64) if data.get("objectiveId") is not None else None,
+    }
+
+
+def validate_memory_input(value: Any) -> dict[str, str]:
+    data = object_value(value, "memory")
+    allowed = {"type", "title", "content", "evidence"}
+    if set(data) != allowed:
+        raise ContractError("memory precisa conter type, title, content e evidence.")
+    if not isinstance(data["type"], str) or data["type"] not in MEMORY_TYPES:
+        raise ContractError("memory.type precisa ser person, project, preference, decision ou fact.")
+    return {
+        "type": data["type"],
+        "title": text_value(data["title"], "memory.title", 160),
+        "content": text_value(data["content"], "memory.content", 5000),
+        "evidence": text_value(data["evidence"], "memory.evidence", 1000),
     }
 
 

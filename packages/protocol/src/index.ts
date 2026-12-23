@@ -27,6 +27,36 @@ export type TaskCategory =
 export type Difficulty = 'low' | 'medium' | 'high'
 
 export type RiskLevel = 'low' | 'medium' | 'high'
+export type MemoryType = 'person' | 'project' | 'preference' | 'decision' | 'fact'
+
+export interface Page<T> {
+  items: T[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface MemoryRecord {
+  id: string
+  type: MemoryType
+  title: string
+  content: string
+  evidence: string
+  createdAt: string
+  updatedAt: string
+}
+
+export type MemoryInput = Pick<MemoryRecord, 'type' | 'title' | 'content' | 'evidence'>
+
+export interface PersistedObjective {
+  id: string
+  objective: string
+  status: 'received' | 'triaged' | 'planned' | 'error'
+  triage: SystemOneDecision | null
+  plan: PlanResponse | null
+  createdAt: string
+  updatedAt: string
+}
 
 export interface Agent {
   id: string
@@ -80,6 +110,7 @@ export interface SystemOneRecommendation {
 }
 
 export interface SystemOneDecision {
+  objectiveId?: string | null
   simulated: boolean
   provider: string
   model: string | null
@@ -105,6 +136,7 @@ export interface PlanTask {
 }
 
 export interface PlanResponse {
+  objectiveId?: string | null
   simulated: boolean
   provider: string
   model: string | null
@@ -135,7 +167,11 @@ export interface OrchestratorHealth {
 export interface TimelineEvent {
   id: string
   occurredAt: string
+  eventType: string
   actor: string
+  summary: string
+  objectiveId: string | null
+  objective: string | null
   action: string
   result: string
 }
@@ -147,6 +183,9 @@ export interface DaimonState {
   approvals: Approval[]
   budget: SessionBudget
   timeline: TimelineEvent[]
+  timelineTotal: number
+  objectives: PersistedObjective[]
+  memories: MemoryRecord[]
   latestDecision: SystemOneDecision | null
   latestPlan: PlanResponse | null
   orchestratorHealth: OrchestratorHealth | null

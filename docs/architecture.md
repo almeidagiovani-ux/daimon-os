@@ -16,7 +16,7 @@
 
 ## Implementação atual
 
-- `apps/shell` chama somente o servidor local de `services/orchestrator` em `/health`, `/triage` e `/plan`. Nenhuma chave é compilada no cliente.
+- `apps/shell` chama somente o servidor local de `services/orchestrator` para saúde, triagem, planejamento, objetivos, memórias e linha do tempo. Nenhuma chave é compilada no cliente.
 - O adaptador System One usa TypeSafe/Jev por `POST https://api.typesafe.ai/v1/systemone`, com perguntas `noul` para categoria, dificuldade e risco.
 - O adaptador System Two usa OpenRouter chat completions com o modelo definido em `SYSTEM_TWO_MODEL`, solicita JSON e valida resumo, tarefas, responsáveis e próximos passos antes de responder.
 - O fluxo usa servidor e cliente HTTP da biblioteca padrão, com timeout curto, sem retry, sem logs de chave ou corpo upstream, e sem execução de ferramenta. Erros do provedor não devolvem a resposta bruta à shell.
@@ -25,11 +25,15 @@
 - Probabilidades `noul` são expostas quando fornecidas pelo TypeSafe. O campo de confiança usa o maior escore de categoria selecionado e não é uma medida de segurança calibrada. Créditos TypeSafe não são apresentados como dólares.
 - Custos e créditos são mostrados na unidade retornada pelo provedor. O orçamento visual permanece demonstrativo, sem controlar limites reais de conta.
 - Os contratos compartilhados entre a shell e a API estão descritos em `packages/protocol` e validados pelo servidor Python.
+- SQLite local guarda memórias tipadas, objetivos, triagens, planos e eventos. O caminho padrão é `data/daimon.sqlite3`, configurável com `DAIMON_DATA_DIR` dentro da raiz do repositório. Arquivos de banco e WAL estão ignorados pelo Git.
+- `GET /memories`, `POST /memories`, `PUT /memories/{id}` e `DELETE /memories/{id}` oferecem CRUD local. A shell exige confirmação explícita antes de apagar. Os registros não são incluídos automaticamente em solicitações aos provedores.
+- `GET /objectives` e `GET /objectives/{id}` expõem objetivos e os resultados persistidos. `GET /timeline` fornece eventos imutáveis e paginados para objetivo recebido, triagem, plano, erro de provedor e alterações de memória.
+- As migrações SQLite usam `PRAGMA user_version` e a tabela `schema_migrations`. O banco é local e não criptografado. Proteja o dispositivo e o volume que o contém.
 
 ## Limites conhecidos
 
 - O projeto ainda não é sistema operacional, não inicializa Linux e não usa Tauri.
-- Não há agente executor, MCP, A2A, memória persistente, política de permissões executável, trilha persistente ou rollback.
-- Tarefas e aprovações são estados de interface em memória. Aprovar um item não dispara execução de ferramenta.
+- Não há agente executor, MCP, A2A, política de permissões executável ou rollback.
+- Tarefas são reconstruídas a partir dos planos persistidos. Aprovações continuam estado de interface em memória e não são eventos da trilha nesta etapa. Aprovar um item não dispara execução de ferramenta.
 - A classificação simulada é heurística demonstrativa e não é adequada a decisões reais de segurança. A triagem externa também não substitui julgamento humano.
 - Não há integração de contas, login, telemetria nem chamada automática a provedor enquanto não houver credenciais e modelo configurados.
