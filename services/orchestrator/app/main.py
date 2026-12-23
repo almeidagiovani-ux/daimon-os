@@ -8,10 +8,21 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from .budget import estimate_plan_cost
 from .config import PROJECT_ROOT, Settings
-from .contracts import ContractError, MEMORY_TYPES, object_value, text_value, validate_memory_input, validate_triage
+from .contracts import (
+    ContractError,
+    MEMORY_TYPES,
+    object_value,
+    text_value,
+    validate_approval_decision,
+    validate_budget_settings,
+    validate_memory_input,
+    validate_objective_budget,
+    validate_triage,
+)
 from .providers import ProviderError, ProviderGateway
-from .storage import LocalStore, StoreNotFound
+from .storage import LocalStore, StoreConflict, StoreNotFound
 
 MAX_REQUEST_BYTES = 64_000
 
@@ -52,7 +63,11 @@ class Orchestrator:
     ) -> None:
         self.settings = settings
         self.gateway = gateway or ProviderGateway(settings)
-        self.store = store or LocalStore(settings.database_path)
+        self.store = store or LocalStore(
+            settings.database_path,
+            settings.default_objective_budget_usd,
+            settings.daily_budget_usd,
+        )
 
     @staticmethod
     def _page(query: dict[str, list[str]]) -> tuple[int, int]:
@@ -93,9 +108,53 @@ class Orchestrator:
             if method == "GET" and path == "/objectives":
                 limit, offset = self._page(query)
                 return 200, self.store.list_objectives(limit, offset)
+            if method == "GET" and path == "/budget":
+                return 200, self.store.get_budget_overview()
+            if method == "PUT" and path == "/budget":
+                data = validate_budget_settings(body)
+                return 200, self.store.update_budget_settings(data["defaultObjectiveLimitUsd"], data["dailyLimitUsd"], "Giovani")
             if method == "GET" and re.fullmatch(r"/objectives/[a-f0-9]{32}", path):
                 objective = self.store.get_objective(path.rsplit("/", 1)[1])
                 return (200, objective) if objective else (404, {"detail": "Objetivo não encontrado."})
+            if method == "GET" and re.fullmatch(r"/objectives/[a-f0-9]{32}/budget", path):
+                budget = self.store.get_objective_budget(path.split("/")[2])
+                return (200, budget) if budget else (404, {"detail": "Objetivo não encontrado."})
+            if method == "PUT" and re.fullmatch(r"/objectives/[a-f0-9]{32}/budget", path):
+                limit = validate_objective_budget(body)
+                budget = self.store.update_objective_budget(path.split("/")[2], limit, "Giovani")
+                return (200, budget) if budget else (404, {"detail": "Objetivo não encontrado."})
+            if method == "GET" and path == "/approvals":
+                limit, offset = self._page(query)
+                status_filter = query.get("status", ["pending"])[0]
+                if status_filter not in {"pending", "approved", "rejected", "expired", "all"}:
+                    raise ContractError("status de aprovação inválido.")
+                return 200, self.store.list_approvals(status_filter, limit, offset)
+            if method == "GET" and re.fullmatch(r"/approvals/[a-f0-9]{32}", path):
+                approval = self.store.get_approval(path.rsplit("/", 1)[1])
+                return (200, approval) if approval else (404, {"detail": "Pedido de aprovação não encontrado."})
+            decision_match = re.fullmatch(r"/approvals/([a-f0-9]{32})/(approve|reject)", path)
+            if method == "POST" and decision_match:
+                decision_data = validate_approval_decision(body)
+                decision = "approve" if decision_match.group(2) == "approve" else "reject"
+                result = self.store.decide_approval(
+                    decision_match.group(1), decision, decision_data["decidedBy"], decision_data["reason"]
+                )
+                plan: dict[str, Any] | None = None
+                action = result["action"]
+                if decision == "approve" and isinstance(action, dict) and action.get("objectiveId"):
+                    objective_id = action["objectiveId"]
+                    try:
+                        plan = self.gateway.plan(action["objective"], action["triage"])
+                    except ProviderError as exc:
+                        self.store.record_provider_error(objective_id, "System Two", str(exc))
+                        raise
+                    objective_record = self.store.get_objective(objective_id)
+                    plan["objectiveId"] = objective_id
+                    plan["estimatedCostUsd"] = objective_record["estimatedCostUsd"] if objective_record else None
+                    plan["estimateBasis"] = objective_record["estimateBasis"] if objective_record else "Estimativa não disponível."
+                    self.store.save_plan(objective_id, plan, action["triage"])
+                    result["approval"] = self.store.get_approval(decision_match.group(1)) or result["approval"]
+                return 200, {"approval": result["approval"], "plan": plan}
             if method == "GET" and path == "/memories":
                 limit, offset = self._page(query)
                 memory_type = query.get("type", [None])[0]
@@ -122,39 +181,52 @@ class Orchestrator:
                 objective = text_value(data.get("objective"), "objective", 600)
                 objective_id = self.store.create_objective(objective)
                 try:
-                    triage = self.gateway.triage(objective)
+                    triage = validate_triage(self.gateway.triage(objective))
                 except ProviderError as exc:
                     self.store.record_provider_error(objective_id, "System One", str(exc))
                     raise
                 triage["objectiveId"] = objective_id
                 self.store.save_triage(objective_id, triage)
                 return 200, triage
-            if method == "POST" and path == "/plan":
+            if method == "POST" and path == "/plan/prepare":
                 data = object_value(body, "request")
                 objective = text_value(data.get("objective"), "objective", 600)
                 triage = validate_triage(data.get("triage"))
                 objective_id = triage.get("objectiveId")
-                if objective_id:
-                    saved = self.store.get_objective(objective_id)
-                    if saved is None:
-                        return 404, {"detail": "Objetivo persistido da triagem não encontrado."}
-                    if saved["objective"] != objective:
-                        return 409, {"detail": "O objetivo não corresponde à triagem persistida."}
-                else:
-                    objective_id = self.store.create_objective(objective)
-                    triage["objectiveId"] = objective_id
-                    self.store.save_triage(objective_id, triage)
+                if not objective_id:
+                    raise ContractError("triage.objectiveId é obrigatório para preparar o plano.")
+                persisted = self.store.get_objective(objective_id)
+                if persisted is None:
+                    raise StoreNotFound("Objetivo persistido da triagem não encontrado.")
+                if persisted["objective"] != objective:
+                    raise StoreConflict("O objetivo não corresponde à triagem persistida.")
+                if persisted["triage"] != triage:
+                    raise StoreConflict("A triagem enviada foi alterada após a classificação.")
+                estimate = estimate_plan_cost(self.settings, objective, triage)
+                result = self.store.prepare_plan(objective_id, objective, triage, estimate)
+                return (202 if result["status"] == "approval_required" else 200), result
+            if method == "POST" and path == "/plan":
+                data = object_value(body, "request")
+                objective_id = text_value(data.get("objectiveId"), "objectiveId", 32)
+                estimate_id = text_value(data.get("estimateId"), "estimateId", 32)
+                started = self.store.start_plan(objective_id, estimate_id)
+                if started["status"] == "approval_required":
+                    return 202, started
                 try:
-                    plan = self.gateway.plan(objective, triage)
+                    plan = self.gateway.plan(started["objective"], started["triage"])
                 except ProviderError as exc:
                     self.store.record_provider_error(objective_id, "System Two", str(exc))
                     raise
                 plan["objectiveId"] = objective_id
-                self.store.save_plan(objective_id, plan, triage)
+                plan["estimatedCostUsd"] = started["estimate"]["amountUsd"]
+                plan["estimateBasis"] = started["estimate"]["basis"]
+                self.store.save_plan(objective_id, plan, started["triage"])
                 return 200, plan
             return 404, {"detail": "Rota não encontrada."}
         except StoreNotFound as exc:
             return 404, {"detail": str(exc)}
+        except StoreConflict as exc:
+            return 409, {"detail": str(exc)}
         except ContractError as exc:
             return 422, {"detail": str(exc)}
         except ProviderError as exc:

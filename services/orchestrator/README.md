@@ -16,6 +16,10 @@ As variáveis são lidas do `.env` na raiz do repositório e do ambiente do proc
 | `SYSTEM_TWO_PROVIDER` | `openrouter` | Adaptador implementado para OpenRouter |
 | `SYSTEM_TWO_API_KEY` | vazio | Chave mantida no servidor local |
 | `SYSTEM_TWO_MODEL` | vazio | Slug do modelo OpenRouter |
+| `SYSTEM_TWO_INPUT_USD_PER_1K_TOKENS` | vazio | Tarifa de entrada do System Two por 1.000 tokens, em USD |
+| `SYSTEM_TWO_OUTPUT_USD_PER_1K_TOKENS` | vazio | Tarifa de saída do System Two por 1.000 tokens, em USD |
+| `DAIMON_DEFAULT_OBJECTIVE_BUDGET_USD` | `0.50` | Limite padrão em USD para cada objetivo |
+| `DAIMON_DAILY_BUDGET_USD` | `2.00` | Limite diário em USD, calculado em UTC |
 | `ORCHESTRATOR_PORT` | `8000` | Porta local do serviço |
 | `ORCHESTRATOR_SHELL_ORIGINS` | `http://127.0.0.1:5173,http://localhost:5173` | Origens locais permitidas pelo CORS |
 | `DAIMON_DATA_DIR` | `data` | Diretório local do banco, relativo à raiz ou absoluto dentro do repositório |
@@ -42,14 +46,17 @@ services/orchestrator/.venv/Scripts/python.exe services/orchestrator/server.py
 
 - `GET /health` informa modo, provedor, modelo e se cada adaptador está configurado. Não retorna segredos.
 - `POST /triage` recebe `{"objective":"..."}`, registra o objetivo e retorna um `objectiveId`, categoria, dificuldade, risco, confiança quando disponível, probabilidades `noul` e recomendações.
-- `POST /plan` recebe `{"objective":"...","triage":{...}}`, valida a referência da triagem, salva o plano e retorna resumo, tarefas, responsáveis sugeridos e próximos passos. A resposta não autoriza execução.
+- `POST /plan/prepare` valida a triagem persistida sem aceitar alterações do cliente, calcula a estimativa antes da chamada e responde `ready` ou `approval_required`. Custo real sem tarifa configurada fica desconhecido e pede aprovação. Triagem de risco alto também abre aprovação.
+- `POST /plan` recebe `objectiveId` e `estimateId` emitidos pela preparação, revalida os limites antes da chamada, e só então gera o plano. A resposta não autoriza execução de ferramentas.
+- `GET /budget` e `PUT /budget` consultam e editam limites padrão e diário. `GET /objectives/{id}/budget` e `PUT /objectives/{id}/budget` leem ou definem o limite de um objetivo.
+- `GET /approvals?status=pending|approved|rejected|expired|all` lista pedidos persistidos. `GET /approvals/{id}` lê um pedido. `POST /approvals/{id}/approve` e `/reject` registram decisão e horário. Aprovar libera apenas a próxima geração de plano daquele pedido, uma vez. Nenhuma ferramenta externa é executada.
 - `GET /objectives` e `GET /objectives/{id}` leem os objetivos, triagens e planos persistidos.
 - `GET /memories` e `GET /memories/{id}` leem memórias locais. `POST /memories`, `PUT /memories/{id}` e `DELETE /memories/{id}` criam, alteram e removem registros tipados com título, conteúdo, evidência e datas. Somente a shell pede confirmação antes de remover.
 - `GET /timeline?limit=50&offset=0` lê eventos persistidos por páginas. A API não oferece edição nem remoção de eventos, e o SQLite bloqueia alterações e exclusões com triggers.
 
 As operações de listagem usam `limit` entre 1 e 100 e `offset` não negativo. Os registros de memória são locais. Chamadas de triagem e plano recebem somente o objetivo e a triagem, sem consultar a tabela de memórias.
 
-Os campos do contrato HTTP são camelCase, exceto as chaves `providers.system_one` e `providers.system_two` em `/health`. A triagem TypeSafe usa `https://api.typesafe.ai/v1/systemone` com perguntas `noul`. Tokens e créditos do provedor permanecem em unidades próprias. O adaptador OpenRouter envia chat completions, pede JSON e valida a saída pelo contrato local. O custo retornado em `usage.cost` é preservado como crédito OpenRouter e não é rotulado como dólar.
+Os campos do contrato HTTP são camelCase, exceto as chaves `providers.system_one` e `providers.system_two` em `/health`. A triagem TypeSafe usa `https://api.typesafe.ai/v1/systemone` com perguntas `noul`. Tokens e créditos do provedor permanecem em unidades próprias. O adaptador OpenRouter envia chat completions, pede JSON e valida a saída pelo contrato local. O custo retornado em `usage.cost` é preservado como crédito OpenRouter e não é rotulado como dólar. O valor real em USD só é registrado quando o provedor o informa como dólar. Tarifa estimada usa cerca de um token por quatro caracteres de prompt e no máximo 500 tokens de saída, a partir das duas taxas configuradas. O orçamento agrega gasto real em USD e reservas em execução, sem somar unidades do provedor.
 
 Timeouts, erros HTTP e payloads inválidos viram mensagens curtas sem ecoar corpo, cabeçalhos ou credenciais. As respostas do modelo são conteúdo não confiável, validadas antes de chegar à shell.
 

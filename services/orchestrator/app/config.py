@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import math
 import os
 from pathlib import Path
 
@@ -6,6 +7,24 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
 DEFAULT_SHELL_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
+
+
+def _optional_nonnegative_float(name: str) -> float | None:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} deve ser um número não negativo.") from exc
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} deve ser um número não negativo.")
+    return value
+
+
+def _nonnegative_float(name: str, default: float) -> float:
+    value = _optional_nonnegative_float(name)
+    return default if value is None else value
 
 
 @dataclass(frozen=True)
@@ -19,6 +38,10 @@ class Settings:
     orchestrator_port: int = 8000
     shell_origins: tuple[str, ...] = DEFAULT_SHELL_ORIGINS
     data_dir: Path = DEFAULT_DATA_DIR
+    default_objective_budget_usd: float = 0.50
+    daily_budget_usd: float = 2.00
+    system_two_input_usd_per_1k_tokens: float | None = None
+    system_two_output_usd_per_1k_tokens: float | None = None
 
     @classmethod
     def from_env(cls, project_root: Path = PROJECT_ROOT) -> "Settings":
@@ -54,6 +77,10 @@ class Settings:
             orchestrator_port=port,
             shell_origins=origins,
             data_dir=data_dir,
+            default_objective_budget_usd=_nonnegative_float("DAIMON_DEFAULT_OBJECTIVE_BUDGET_USD", 0.50),
+            daily_budget_usd=_nonnegative_float("DAIMON_DAILY_BUDGET_USD", 2.00),
+            system_two_input_usd_per_1k_tokens=_optional_nonnegative_float("SYSTEM_TWO_INPUT_USD_PER_1K_TOKENS"),
+            system_two_output_usd_per_1k_tokens=_optional_nonnegative_float("SYSTEM_TWO_OUTPUT_USD_PER_1K_TOKENS"),
         )
 
     @property

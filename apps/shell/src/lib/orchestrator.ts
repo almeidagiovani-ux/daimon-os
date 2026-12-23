@@ -1,8 +1,13 @@
 import type {
+  ApprovalDecisionResult,
+  ApprovalRequest,
+  BudgetOverview,
   MemoryInput,
   MemoryRecord,
+  ObjectiveBudget,
   OrchestratorHealth,
   Page,
+  PlanPreparation,
   PlanResponse,
   PersistedObjective,
   SystemOneDecision,
@@ -55,7 +60,38 @@ export function triageObjective(objective: string) {
 }
 
 export function createPlan(objective: string, triage: SystemOneDecision) {
-  return requestJson<PlanResponse>('/plan', 'POST', { objective, triage })
+  return requestJson<PlanPreparation>('/plan/prepare', 'POST', { objective, triage })
+}
+
+export function executePlan(objectiveId: string, estimateId: string) {
+  return requestJson<PlanResponse | PlanPreparation>('/plan', 'POST', { objectiveId, estimateId })
+}
+
+export function getBudget() {
+  return requestJson<BudgetOverview>('/budget')
+}
+
+export function updateBudget(settings: Pick<BudgetOverview, 'defaultObjectiveLimitUsd' | 'dailyLimitUsd'>) {
+  return requestJson<BudgetOverview>('/budget', 'PUT', settings)
+}
+
+export function getObjectiveBudget(objectiveId: string) {
+  return requestJson<ObjectiveBudget>(`/objectives/${encodeURIComponent(objectiveId)}/budget`)
+}
+
+export function updateObjectiveBudget(objectiveId: string, limitUsd: number) {
+  return requestJson<ObjectiveBudget>(`/objectives/${encodeURIComponent(objectiveId)}/budget`, 'PUT', { limitUsd })
+}
+
+export function listApprovals(status: 'pending' | 'all' = 'all', limit = 50, offset = 0) {
+  return requestJson<Page<ApprovalRequest>>(`/approvals?status=${status}&limit=${limit}&offset=${offset}`)
+}
+
+export function decideApproval(id: string, decision: 'approve' | 'reject', reason?: string) {
+  return requestJson<ApprovalDecisionResult>(`/approvals/${encodeURIComponent(id)}/${decision}`, 'POST', {
+    decidedBy: 'Giovani',
+    reason,
+  })
 }
 
 export function listMemories(limit = 50, offset = 0) {

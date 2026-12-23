@@ -1,12 +1,13 @@
 import { create } from 'zustand'
 import type {
   Agent,
-  Approval,
   ApprovalStatus,
+  BudgetOverview,
   DaimonState,
   MemoryInput,
-  OrchestratorHealth,
   PersistedObjective,
+  PlanPreparation,
+  PlanResponse,
   PresenceMode,
   SystemOneDecision,
   Task,
@@ -14,43 +15,52 @@ import type {
 import {
   createMemory as createLocalMemory,
   createPlan,
+  decideApproval as decideLocalApproval,
   deleteMemory as deleteLocalMemory,
+  executePlan,
+  getBudget,
+  getObjectiveBudget,
   getOrchestratorHealth,
+  listApprovals,
   listMemories,
   listObjectives,
   listTimeline,
   triageObjective,
+  updateBudget as updateLocalBudget,
   updateMemory as updateLocalMemory,
+  updateObjectiveBudget as updateLocalObjectiveBudget,
 } from '../lib/orchestrator'
 
 const now = () => new Date().toISOString()
-const makeId = () => globalThis.crypto?.randomUUID?.() ?? `local-${Date.now()}-${Math.random().toString(16).slice(2)}`
 
 const initialAgents: Agent[] = [
-  { id: 'agent-aria', name: 'Aria', role: 'Planejamento', status: 'working', currentTask: 'Organizar contexto e próximos passos', estimatedCostUsd: 0.018, accent: 'amber' },
-  { id: 'agent-noa', name: 'Noa', role: 'Pesquisa', status: 'available', currentTask: 'Disponível para uma tarefa', estimatedCostUsd: 0.009, accent: 'sage' },
-  { id: 'agent-eli', name: 'Eli', role: 'Revisão', status: 'waiting', currentTask: 'Aguardando material para revisar', estimatedCostUsd: 0.012, accent: 'plum' },
+  { id: 'agent-aria', name: 'Aria', role: 'Planejamento', status: 'available', currentTask: 'Disponível para uma tarefa', estimatedCostUsd: 0, accent: 'amber' },
+  { id: 'agent-noa', name: 'Noa', role: 'Pesquisa', status: 'available', currentTask: 'Disponível para uma tarefa', estimatedCostUsd: 0, accent: 'sage' },
+  { id: 'agent-eli', name: 'Eli', role: 'Revisão', status: 'waiting', currentTask: 'Aguardando material para revisar', estimatedCostUsd: 0, accent: 'plum' },
 ]
 
-const initialApproval: Approval = {
-  id: 'approval-demo',
-  title: 'Permitir mudança para “trabalhando”',
-  description: 'Demonstra o fluxo de aprovação. A decisão só altera a interface local.',
-  requestedBy: 'Aria · Coordenadora simulada',
-  status: 'pending',
-  createdAt: now(),
+const initialBudget: BudgetOverview = {
+  defaultObjectiveLimitUsd: 0.5,
+  dailyLimitUsd: 2,
+  dailySpentUsd: 0,
+  dailyReservedUsd: 0,
+  dailyRemainingUsd: 2,
+  dateUtc: now().slice(0, 10),
+  providerCostsToday: [],
 }
 
 interface DaimonActions {
   setPresence: (presence: PresenceMode) => void
-  refreshHealth: () => Promise<void>
   refreshWorkspace: () => Promise<void>
   loadMoreTimeline: () => Promise<void>
   createMemory: (memory: MemoryInput) => Promise<void>
   updateMemory: (id: string, memory: MemoryInput) => Promise<void>
   deleteMemory: (id: string) => Promise<void>
+  updateBudgetSettings: (defaultObjectiveLimitUsd: number, dailyLimitUsd: number) => Promise<void>
+  updateObjectiveLimit: (objectiveId: string, limitUsd: number) => Promise<void>
+  selectObjectiveBudget: (objectiveId: string) => Promise<void>
   submitObjective: (objective: string) => Promise<void>
-  resolveApproval: (id: string, status: Exclude<ApprovalStatus, 'pending'>) => void
+  resolveApproval: (id: string, status: Exclude<ApprovalStatus, 'pending' | 'expired'>, reason?: string) => Promise<void>
 }
 
 function agentNameForRole(role: string) {
@@ -60,35 +70,52 @@ function agentNameForRole(role: string) {
   return role
 }
 
-const taskRows = (objectives: PersistedObjective[]): Task[] => objectives.flatMap((record) =>
-  (record.plan?.tasks ?? []).map((plannedTask, index) => ({
+function taskRows(objectives: PersistedObjective[]): Task[] {
+  return objectives.flatMap((record) => (record.plan?.tasks ?? []).map((plannedTask, index) => ({
     id: `${record.id}-${plannedTask.id || index}`,
     objective: plannedTask.title,
     assignees: [agentNameForRole(plannedTask.assignee)],
-    status: record.triage?.risk === 'high' ? 'waiting_approval' as const : 'running' as const,
+    status: record.triage?.risk === 'high' ? 'waiting_approval' as const : 'queued' as const,
     evidence: `${record.plan?.simulated ? 'Plano simulado' : `Plano recebido de ${record.plan?.provider ?? 'provedor'}`}. Nenhuma ferramenta foi executada.`,
     createdAt: record.updatedAt,
-    estimatedCostUsd: 0,
+    estimatedCostUsd: record.plan?.estimatedCostUsd ?? null,
     decision: record.triage ?? undefined,
     nextStep: plannedTask.nextStep,
-  })),
-).slice(0, 18)
+  }))).slice(0, 18)
+}
+
+function isPreparation(value: PlanResponse | PlanPreparation): value is PlanPreparation {
+  return 'status' in value
+}
+
+function setPreparation(state: Partial<DaimonState>, result: PlanPreparation) {
+  if (result.status === 'approval_required') {
+    return {
+      ...state,
+      presence: 'awaiting_approval' as const,
+      latestEstimate: result.estimate,
+      budget: result.budget,
+      approvals: [result.approval, ...(state.approvals ?? []).filter((approval) => approval.id !== result.approval.id)],
+      objectiveBudget: result.budget.objective,
+    }
+  }
+  return {
+    ...state,
+    presence: 'working' as const,
+    latestEstimate: result.estimate,
+    budget: result.budget,
+    objectiveBudget: result.budget.objective,
+  }
+}
 
 export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => ({
   presence: 'listening',
   agents: initialAgents,
   tasks: [],
-  approvals: [initialApproval],
-  budget: {
-    simulated: true,
-    capUsd: 0.5,
-    spentUsd: 0.039,
-    lines: [
-      { label: 'Aria · planejamento', amountUsd: 0.018, share: 42 },
-      { label: 'Noa · pesquisa', amountUsd: 0.009, share: 23 },
-      { label: 'Eli · revisão', amountUsd: 0.012, share: 30 },
-    ],
-  },
+  approvals: [],
+  budget: initialBudget,
+  objectiveBudget: null,
+  latestEstimate: null,
   timeline: [],
   timelineTotal: 0,
   objectives: [],
@@ -101,31 +128,42 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
 
   setPresence: (presence) => set({ presence }),
 
-  refreshHealth: async () => {
-    try {
-      const health: OrchestratorHealth = await getOrchestratorHealth()
-      set({ orchestratorHealth: health })
-    } catch {
-      set({ orchestratorHealth: null })
-    }
-  },
-
   refreshWorkspace: async () => {
     try {
-      const [health, objectivePage, timelinePage, memoryPage] = await Promise.all([
-        getOrchestratorHealth(), listObjectives(), listTimeline(), listMemories(),
+      const [health, objectivePage, timelinePage, memoryPage, budget, approvalPage] = await Promise.all([
+        getOrchestratorHealth(), listObjectives(), listTimeline(), listMemories(), getBudget(), listApprovals('all'),
       ])
       const objectives = objectivePage.items
       const newest = objectives[0]
+      let objectiveBudget = null
+      if (newest) {
+        try {
+          objectiveBudget = await getObjectiveBudget(newest.id)
+        } catch {
+          objectiveBudget = null
+        }
+      }
       set({
         orchestratorHealth: health,
         objectives,
         timeline: timelinePage.items,
         timelineTotal: timelinePage.total,
         memories: memoryPage.items,
+        approvals: approvalPage.items,
+        budget,
+        objectiveBudget,
         tasks: taskRows(objectives),
         latestDecision: newest?.triage ?? null,
         latestPlan: newest?.plan ?? null,
+        latestEstimate: newest?.estimateBasis ? {
+          amountUsd: newest.estimatedCostUsd,
+          model: newest.estimateModel,
+          basis: newest.estimateBasis,
+          inputTokens: null,
+          outputTokens: 500,
+          pricingSource: newest.estimateBasis.startsWith('Modo simulado') ? 'simulated' : newest.estimatedCostUsd === null ? 'unavailable' : 'configured',
+          simulated: newest.estimateBasis.startsWith('Modo simulado'),
+        } : null,
       })
     } catch (error) {
       set({ errorMessage: error instanceof Error ? error.message : 'Não foi possível ler o armazenamento local.' })
@@ -158,40 +196,63 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
     await get().refreshWorkspace()
   },
 
+  updateBudgetSettings: async (defaultObjectiveLimitUsd, dailyLimitUsd) => {
+    try {
+      const budget = await updateLocalBudget({ defaultObjectiveLimitUsd, dailyLimitUsd })
+      set({ budget, errorMessage: null })
+      await get().refreshWorkspace()
+    } catch (error) {
+      set({ errorMessage: error instanceof Error ? error.message : 'Não foi possível salvar os limites de orçamento.' })
+      throw error
+    }
+  },
+
+  updateObjectiveLimit: async (objectiveId, limitUsd) => {
+    try {
+      const objectiveBudget = await updateLocalObjectiveBudget(objectiveId, limitUsd)
+      set({ objectiveBudget, errorMessage: null })
+      await get().refreshWorkspace()
+      set({ objectiveBudget })
+    } catch (error) {
+      set({ errorMessage: error instanceof Error ? error.message : 'Não foi possível salvar o limite deste objetivo.' })
+      throw error
+    }
+  },
+
+  selectObjectiveBudget: async (objectiveId) => {
+    try {
+      const objectiveBudget = await getObjectiveBudget(objectiveId)
+      set({ objectiveBudget })
+    } catch (error) {
+      set({ errorMessage: error instanceof Error ? error.message : 'Não foi possível carregar o orçamento do objetivo.' })
+    }
+  },
+
   submitObjective: async (objective) => {
     const cleanObjective = objective.trim()
     if (!cleanObjective || get().isSubmitting) return
-    set({ presence: 'thinking', isSubmitting: true, errorMessage: null })
+    set({ presence: 'thinking', isSubmitting: true, errorMessage: null, latestEstimate: null, latestDecision: null, latestPlan: null })
     try {
       const triage: SystemOneDecision = await triageObjective(cleanObjective)
       set({ latestDecision: triage, presence: 'working' })
       await get().refreshWorkspace()
-      const plan = await createPlan(cleanObjective, triage)
-      set({ latestPlan: plan, presence: triage.risk === 'high' ? 'awaiting_approval' : 'working' })
+      const preparation = await createPlan(cleanObjective, triage)
+      set((state) => setPreparation(state, preparation))
+      if (preparation.status === 'approval_required') {
+        await get().refreshWorkspace()
+        set({ presence: 'awaiting_approval' })
+        return
+      }
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
+      const result = await executePlan(preparation.objectiveId, preparation.estimateId)
+      if (isPreparation(result)) {
+        set((state) => setPreparation(state, result))
+        await get().refreshWorkspace()
+        set({ presence: 'awaiting_approval' })
+        return
+      }
+      set({ latestPlan: result, presence: triage.risk === 'high' ? 'awaiting_approval' : 'working' })
       await get().refreshWorkspace()
-      const currentTasks = get().tasks
-      const needsApproval = triage.risk === 'high'
-      const firstTaskId = currentTasks.find((task) => task.id.startsWith(`${triage.objectiveId}-`))?.id
-      const approval: Approval | null = needsApproval
-        ? {
-            id: makeId(),
-            taskId: firstTaskId,
-            title: 'Revisar plano de risco elevado',
-            description: 'O plano aguarda aprovação explícita. Nenhuma ferramenta ou ação externa foi executada.',
-            requestedBy: `System One · ${triage.provider}`,
-            status: 'pending',
-            createdAt: now(),
-          }
-        : null
-      set((state) => ({
-        approvals: approval ? [approval, ...state.approvals] : state.approvals,
-        agents: state.agents.map((agent) => {
-          const assigned = currentTasks.find((task) => task.assignees.includes(agent.name))
-          return assigned
-            ? { ...agent, status: needsApproval ? 'waiting' : 'working', currentTask: assigned.objective }
-            : agent
-        }),
-      }))
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Falha inesperada ao falar com o orquestrador.'
       set({ presence: 'listening', errorMessage: message })
@@ -201,23 +262,21 @@ export const useDaimonStore = create<DaimonState & DaimonActions>((set, get) => 
     }
   },
 
-  resolveApproval: (id, status) => {
-    const approval = get().approvals.find((item) => item.id === id)
-    if (!approval || approval.status !== 'pending') return
-    set((state) => ({
-      presence: 'listening',
-      approvals: state.approvals.map((item) => (item.id === id ? { ...item, status } : item)),
-      tasks: approval.taskId
-        ? state.tasks.map((task) => task.id === approval.taskId
-          ? {
-              ...task,
-              status: status === 'approved' ? 'running' : 'rejected',
-              evidence: status === 'approved'
-                ? 'Aprovação registrada localmente. A tarefa ainda não executa ferramentas.'
-                : 'Plano recusado na demonstração. Nenhuma ação foi executada.',
-            }
-          : task)
-        : state.tasks,
-    }))
+  resolveApproval: async (id, status, reason) => {
+    try {
+      const result = await decideLocalApproval(id, status === 'approved' ? 'approve' : 'reject', reason)
+      set((state) => ({
+        approvals: state.approvals.map((approval) => approval.id === id ? result.approval : approval),
+        latestPlan: result.plan ?? state.latestPlan,
+        errorMessage: null,
+      }))
+      await get().refreshWorkspace()
+      if (result.plan) set({ latestPlan: result.plan, presence: 'working' })
+      else set({ presence: 'listening' })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Não foi possível registrar a decisão.'
+      set({ errorMessage: message })
+      await get().refreshWorkspace()
+    }
   },
 }))

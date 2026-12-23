@@ -4,9 +4,9 @@ O Daimon OS é um projeto open source para um sistema operacional agent-first. A
 
 ## Estado atual
 
-A shell React chama um orquestrador Python local para saúde, triagem e planejamento. Os adaptadores Jev/TypeSafe e OpenRouter estão implementados. Sem as chaves locais, os dois fluxos respondem em modo simulado e a interface identifica essa condição. Objetivos, triagens, planos, memórias e eventos de auditoria são persistidos em SQLite local. A memória não é incluída automaticamente em solicitações aos provedores. O plano é apresentado para revisão. Nenhuma ferramenta externa é executada.
+A shell React chama um orquestrador Python local para saúde, triagem, estimativas e planejamento. Os adaptadores Jev/TypeSafe e OpenRouter estão implementados. Sem as chaves locais, os dois fluxos respondem em modo simulado e a interface identifica essa condição. Objetivos, triagens, planos, limites de orçamento, aprovações, memórias e eventos de auditoria são persistidos em SQLite local. A memória não é incluída automaticamente em solicitações aos provedores. O plano é apresentado para revisão. Nenhuma ferramenta externa é executada.
 
-Não há agente executor, MCP, A2A, Tauri ou imagem Linux. O orçamento da sessão continua demonstrativo. Custos são exibidos na unidade indicada pelo provedor, sem misturar créditos com dólares.
+Não há agente executor, MCP, A2A, Tauri ou imagem Linux. O orçamento local limita estimativas e reservas em USD por objetivo e por dia UTC. Custos devolvidos pelo provedor em unidades próprias são mostrados separadamente, sem conversão presumida para dólares.
 
 ## Rodar a interface e o orquestrador
 
@@ -39,6 +39,8 @@ O banco é criado em `data/daimon.sqlite3`. `DAIMON_DATA_DIR` aceita um caminho 
 O arquivo `.env.example` lista as variáveis aceitas. Se decidir habilitar os provedores, copie-o para `.env` na raiz e preencha localmente `SYSTEM_ONE_API_KEY`, `SYSTEM_TWO_API_KEY` e `SYSTEM_TWO_MODEL`. O modelo TypeSafe padrão é `jev-latest`. As chaves permanecem no processo Python e nunca são enviadas à shell. `.env` está ignorado pelo Git. Não copie chaves para o código ou para o chat.
 
 Os valores de provedor suportados nesta implementação são `typesafe` em System One e `openrouter` em System Two. A chamada TypeSafe usa `https://api.typesafe.ai/v1/systemone`. OpenRouter usa a API de chat completions com o modelo indicado em `SYSTEM_TWO_MODEL`. O modo de cada resposta indica se a operação foi real ou simulada.
+
+Os limites iniciais são US$ 0,50 por objetivo e US$ 2,00 por dia UTC. A shell permite editá-los e definir um limite específico para cada objetivo. Para estimar chamadas reais, configure `SYSTEM_TWO_INPUT_USD_PER_1K_TOKENS` e `SYSTEM_TWO_OUTPUT_USD_PER_1K_TOKENS` com a tarifa do modelo selecionado. A estimativa usa aproximadamente um token por quatro caracteres de prompt e reserva até 500 tokens de saída. Se a tarifa não estiver configurada, o custo fica como “não informado” e o portão solicita aprovação antes de chamar o System Two. O modo simulado estima US$ 0 porque nenhuma chamada é feita. Aprovações persistem no SQLite, expiram em 24 horas e liberam uma única geração de plano. Elas não executam ferramentas.
 
 ## Verificações
 

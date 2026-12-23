@@ -2,7 +2,7 @@
 
 ## 1. Interface
 
-Concluída como shell responsiva com contratos TypeScript, equipe, tarefas, aprovações, orçamento demonstrativo e linha do tempo.
+Concluída como shell responsiva com contratos TypeScript, equipe, tarefas, aprovações, orçamento persistido e linha do tempo.
 
 ## 2. Orquestrador e provedores
 
@@ -12,14 +12,18 @@ Implementados serviço HTTP Python local com biblioteca padrão, contratos valid
 
 Implementados CRUD de memória em SQLite local, eventos de auditoria append-only, paginação da linha do tempo e persistência de objetivos, triagens e planos. A memória não é anexada às chamadas aos provedores. O banco fica fora do Git e não é criptografado.
 
-## 4. Tauri
+## 4. Aprovações e orçamento
+
+Implementados pedidos persistidos e auditados, limites editáveis por objetivo e dia UTC, estimativas antes do System Two, registro de custo real informado depois, reservas de execuções ativas e portão de aprovação para risco alto, limite excedido ou preço desconhecido. Os testes usam provedores mockados. A aprovação autoriza somente a geração de plano e não executa ferramentas.
+
+## 5. Tauri
 
 Adicionar a casca nativa Tauri e validar permissões, empacotamento, atualizações e operação offline. Requer revisão própria da superfície de acesso local.
 
-## 5. Linux e instalador
+## 6. Linux e instalador
 
 Construir a imagem Linux bootável, mínima e imutável, e um instalador genérico por papel que peça “API System One” e “API System Two”.
 
-## 6. Skills e governança
+## 7. Skills e governança
 
-Adicionar skills, memória compartilhada entre agentes, aprovações persistentes, limites de acesso e mecanismos de rollback para ações que os suportem.
+Adicionar skills, memória compartilhada entre agentes, controles de acesso executáveis e mecanismos de rollback para ações que os suportem. As aprovações persistentes e os limites de orçamento estão implementados para o fluxo atual de planejamento.

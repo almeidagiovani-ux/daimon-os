@@ -115,6 +115,33 @@ def validate_memory_input(value: Any) -> dict[str, str]:
     }
 
 
+def validate_budget_settings(value: Any) -> dict[str, float]:
+    data = object_value(value, "budget")
+    allowed = {"defaultObjectiveLimitUsd", "dailyLimitUsd"}
+    if set(data) != allowed:
+        raise ContractError("budget precisa conter defaultObjectiveLimitUsd e dailyLimitUsd.")
+    return {
+        "defaultObjectiveLimitUsd": number_value(data["defaultObjectiveLimitUsd"], "defaultObjectiveLimitUsd", 0),
+        "dailyLimitUsd": number_value(data["dailyLimitUsd"], "dailyLimitUsd", 0),
+    }
+
+
+def validate_objective_budget(value: Any) -> float:
+    data = object_value(value, "objective budget")
+    if set(data) != {"limitUsd"}:
+        raise ContractError("objective budget precisa conter somente limitUsd.")
+    return number_value(data["limitUsd"], "limitUsd", 0)
+
+
+def validate_approval_decision(value: Any) -> dict[str, str | None]:
+    data = object_value(value, "approval decision")
+    if set(data) - {"decidedBy", "reason"} or "decidedBy" not in data:
+        raise ContractError("approval decision precisa conter decidedBy e pode conter reason.")
+    reason_value = data.get("reason")
+    reason = None if reason_value is None else text_value(reason_value, "reason", 300, 0)
+    return {"decidedBy": text_value(data["decidedBy"], "decidedBy", 80, 2), "reason": reason}
+
+
 def validate_plan_content(value: Any) -> dict[str, Any]:
     data = object_value(value, "plan")
     tasks_value = data.get("tasks")

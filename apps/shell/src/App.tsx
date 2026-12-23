@@ -1,7 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
   Activity,
-  ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
   Bell,
@@ -23,8 +22,9 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react'
-import type { Approval, SystemOneDecision, TaskStatus } from '@daimon/protocol'
+import type { ApprovalRequest, SystemOneDecision, TaskStatus } from '@daimon/protocol'
 import { PresenceOrb } from './components/PresenceOrb'
+import { BudgetPanel } from './components/BudgetPanel'
 import { MemoryPanel } from './components/MemoryPanel'
 import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
@@ -101,10 +101,24 @@ function SectionTitle({
   )
 }
 
-function ApprovalRow({ approval }: { approval: Approval }) {
+function ApprovalRow({ approval }: { approval: ApprovalRequest }) {
   const resolveApproval = useDaimonStore((state) => state.resolveApproval)
+  const [busy, setBusy] = useState(false)
   const pending = approval.status === 'pending'
   const approved = approval.status === 'approved'
+  const statusLabel = pending ? 'Pendente' : approved ? 'Aprovada' : approval.status === 'rejected' ? 'Recusada' : 'Expirada'
+  const statusVariant = pending ? 'warning' : approved ? 'success' : approval.status === 'rejected' ? 'danger' : 'muted'
+  const typeLabel = approval.type === 'spend_above_limit' ? 'Gasto acima do limite' : approval.type === 'execute_plan' ? 'Continuar planejamento de risco alto' : 'Ação externa futura'
+
+  async function decide(status: 'approved' | 'rejected') {
+    setBusy(true)
+    try {
+      await resolveApproval(approval.id, status)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <article className={`approval-item ${pending ? 'approval-pending' : ''}`}>
       <div className="approval-icon">
@@ -112,22 +126,25 @@ function ApprovalRow({ approval }: { approval: Approval }) {
       </div>
       <div className="approval-content">
         <div className="approval-topline">
-          <h3>{approval.title}</h3>
-          <Badge variant={pending ? 'warning' : approved ? 'success' : 'danger'}>
-            {pending ? 'Pendente' : approved ? 'Aprovada' : 'Recusada'}
-          </Badge>
+          <h3>{typeLabel}</h3>
+          <Badge variant={statusVariant}>{statusLabel}</Badge>
         </div>
         <p>{approval.description}</p>
         <div className="approval-meta">
-          <span>{approval.requestedBy}</span>
-          <span><Clock3 size={12} /> {formatTime(approval.createdAt)}</span>
+          <span>{approval.objective ?? 'Ação sem objetivo vinculado'}</span>
+          <span>Classificação {approval.category ?? 'não informada'} · dificuldade {approval.difficulty ?? 'não informada'}</span>
+          <span>Risco {approval.risk ? riskLabels[approval.risk] : '—'} · confiança {approval.confidence === null ? 'não informada' : `${Math.round(approval.confidence * 100)}%`}</span>
+          <span><Clock3 size={12} /> Solicitada {formatTime(approval.createdAt)}</span>
         </div>
+        <div className="approval-cost"><strong>{approval.estimatedCostUsd === null ? 'Custo estimado não informado' : `Estimativa ${formatApiCost(approval.estimatedCostUsd)}`}</strong><span>{approval.estimateBasis}</span></div>
+        {pending && <div className="approval-expiry">Válida até {formatTime(approval.expiresAt)} · decisão registrada como Giovani</div>}
+        {!pending && <div className="approval-expiry">Decidida por {approval.decidedBy ?? 'Daimon OS'} · {approval.decidedAt ? formatTime(approval.decidedAt) : 'sem horário'}{approval.decisionReason ? ` · ${approval.decisionReason}` : ''}</div>}
         {pending && (
           <div className="approval-actions">
-            <Button size="sm" onClick={() => resolveApproval(approval.id, 'approved')}>
-              <Check size={14} /> Aprovar
+            <Button size="sm" disabled={busy} onClick={() => void decide('approved')}>
+              <Check size={14} /> {busy ? 'Registrando…' : 'Aprovar e continuar'}
             </Button>
-            <Button size="sm" variant="outline" onClick={() => resolveApproval(approval.id, 'rejected')}>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void decide('rejected')}>
               <X size={14} /> Recusar
             </Button>
           </div>
@@ -144,7 +161,6 @@ function App() {
   const tasks = useDaimonStore((state) => state.tasks)
   const objectives = useDaimonStore((state) => state.objectives)
   const approvals = useDaimonStore((state) => state.approvals)
-  const budget = useDaimonStore((state) => state.budget)
   const timeline = useDaimonStore((state) => state.timeline)
   const timelineTotal = useDaimonStore((state) => state.timelineTotal)
   const latestDecision = useDaimonStore((state) => state.latestDecision)
@@ -342,6 +358,9 @@ function App() {
                   <div className="plan-summary">
                     <div><strong>{latestPlan.simulated ? 'Plano demonstrativo' : `Plano · ${latestPlan.provider}${latestPlan.model ? ` · ${latestPlan.model}` : ''}`}</strong><span>{latestPlan.summary}</span></div>
                     {latestPlan.nextSteps.length > 0 && <small>Próximo: {latestPlan.nextSteps[0]}</small>}
+                    {latestPlan.estimatedCostUsd !== null && <small>Estimativa anterior ao provedor: {formatApiCost(latestPlan.estimatedCostUsd)}</small>}
+                    <small>{latestPlan.estimateBasis}</small>
+                    {latestPlan.costUsd === null && <small>Custo real em USD não informado.</small>}
                     {latestPlan.costUsd !== null && <small>Custo informado pela API: {formatApiCost(latestPlan.costUsd)}</small>}
                     {latestPlan.providerCost !== null && <small>Custo informado pela API: {latestPlan.providerCost} {latestPlan.costUnit ?? 'unidades do provedor'}</small>}
                   </div>
@@ -385,7 +404,7 @@ function App() {
                       <div className="task-status-row"><Badge variant={task.status === 'waiting_approval' ? 'warning' : task.status === 'rejected' ? 'danger' : task.status === 'completed' ? 'success' : 'muted'}>{statusLabels[task.status]}</Badge><span>{formatTime(task.createdAt)}</span></div>
                       <h3>{task.objective}</h3>
                       <p>{task.evidence}</p>
-                      <div className="task-assignees"><Users size={13} /> {task.assignees.join(' · ')} <span className="task-estimate"><Wallet size={12} /> {task.decision ? 'custo por tarefa indisponível' : `${formatCurrency(task.estimatedCostUsd)} estimado`}</span></div>
+                      <div className="task-assignees"><Users size={13} /> {task.assignees.join(' · ')} <span className="task-estimate"><Wallet size={12} /> {task.estimatedCostUsd === null ? 'custo estimado não informado' : `${formatCurrency(task.estimatedCostUsd)} estimado`}</span></div>
                     </div>
                     <button className="task-open" aria-label={`Detalhes de ${task.objective}`}><ChevronRight size={17} /></button>
                   </article>
@@ -402,24 +421,16 @@ function App() {
                 title="Aprovações"
                 trailing={<Badge variant={pendingApprovals ? 'warning' : 'success'}>{pendingApprovals ? `${pendingApprovals} pendente${pendingApprovals === 1 ? '' : 's'}` : 'Em dia'}</Badge>}
               />
-              <p className="panel-description">Decisões sensíveis aguardam sua revisão. Neste protótipo, os botões só atualizam o estado e o registro abaixo.</p>
+              <p className="panel-description">Pedidos persistidos no SQLite. Aprovar libera uma única etapa de planejamento; nenhuma ferramenta é executada por esta decisão.</p>
               <div className="approval-list">
                 {approvals.map((approval) => <ApprovalRow key={approval.id} approval={approval} />)}
               </div>
-              {approvals.length === 0 && <div className="empty-state"><ShieldCheck size={18} /><span>Nenhuma aprovação nesta sessão.</span></div>}
+              {approvals.filter((approval) => approval.status === 'pending').length === 0 && <div className="empty-state"><ShieldCheck size={18} /><span>Nenhum pedido pendente. Decisões anteriores permanecem na lista.</span></div>}
             </section>
 
             <section className="panel budget-panel" aria-labelledby="budget-heading">
-              <SectionTitle eyebrow="LIMITE DA SESSÃO" title="Orçamento" trailing={<span className="budget-simulated"><span /> SIMULADO</span>} />
-              <div className="budget-total"><div><span>Estimativa acumulada</span><strong>{formatCurrency(budget.spentUsd)}</strong></div><div className="budget-cap"><span>Limite de demonstração</span><strong>{formatCurrency(budget.capUsd)}</strong></div></div>
-              <div className="budget-meter" role="meter" aria-label="Uso estimado do orçamento simulado" aria-valuemin={0} aria-valuemax={budget.capUsd} aria-valuenow={budget.spentUsd}><span style={{ width: `${Math.min(100, (budget.spentUsd / budget.capUsd) * 100)}%` }} /></div>
-              <div className="budget-scale"><span>0</span><span>{Math.round((budget.spentUsd / budget.capUsd) * 100)}% usado</span><span>{formatCurrency(budget.capUsd)}</span></div>
-              <div className="budget-lines">
-                {budget.lines.map((line) => (
-                  <div className="budget-line" key={line.label}><span className="budget-dot" /><span className="budget-line-label">{line.label}</span><strong>{formatCurrency(line.amountUsd)}</strong><span className="budget-share"><ArrowDownRight size={12} /> sim.</span></div>
-                ))}
-              </div>
-              <p className="budget-note"><CircleHelp size={13} /> Valores fictícios, sem cotação ou provedor real.</p>
+              <SectionTitle eyebrow="CUSTO E LIMITES" title="Orçamento" />
+              <BudgetPanel />
             </section>
           </section>
 

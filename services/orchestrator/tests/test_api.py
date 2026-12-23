@@ -51,6 +51,31 @@ def response_for_triage(**overrides: Any) -> dict[str, Any]:
     return result
 
 
+class StubGateway:
+    def __init__(self, risk: str = "low", actual_cost_usd: float | None = 0.12) -> None:
+        self.risk = risk
+        self.actual_cost_usd = actual_cost_usd
+        self.plan_calls = 0
+
+    def triage(self, _objective: str) -> dict[str, Any]:
+        return response_for_triage(risk=self.risk, confidence=0.82, provider="mock-system-one", model="mock-triage")
+
+    def plan(self, _objective: str, _triage: dict[str, Any]) -> dict[str, Any]:
+        self.plan_calls += 1
+        return {
+            "simulated": True,
+            "provider": "mock-system-two",
+            "model": "mock-plan",
+            "costUsd": self.actual_cost_usd,
+            "providerCost": None,
+            "costUnit": None,
+            "usage": {"prompt_tokens": 100, "completion_tokens": 80},
+            "summary": "Plano mockado para teste.",
+            "tasks": [{"id": "review", "title": "Revisar proposta", "assignee": "Planejamento", "nextStep": "Conferir o escopo."}],
+            "nextSteps": ["Revisar o plano"],
+        }
+
+
 class OrchestratorTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary_root = Path(__file__).resolve().parents[3] / ".tmp"
@@ -104,12 +129,30 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(triage["provider"], "simulated")
         self.assertIsNone(triage["model"])
         self.assertIsNone(triage["confidence"])
-        status, plan = orchestrator.handle("POST", "/plan", {"objective": "Pesquise opções para organizar este projeto", "triage": triage})
+        status, preparation = orchestrator.handle("POST", "/plan/prepare", {"objective": "Pesquise opções para organizar este projeto", "triage": triage})
+        self.assertEqual(status, 200)
+        self.assertEqual(preparation["status"], "ready")
+        self.assertEqual(preparation["estimate"]["amountUsd"], 0)
+        status, plan = orchestrator.handle("POST", "/plan", {"objectiveId": preparation["objectiveId"], "estimateId": preparation["estimateId"]})
         self.assertEqual(status, 200)
         self.assertTrue(plan["simulated"])
         self.assertTrue(plan["tasks"])
         self.assertIsNone(plan["costUsd"])
         self.assertEqual(calls, [])
+
+    def test_plan_preparation_rejects_tampered_triage_risk(self) -> None:
+        orchestrator = self.make_orchestrator(gateway=StubGateway())
+        status, triage = orchestrator.handle("POST", "/triage", {"objective": "Revise uma proposta"})
+        self.assertEqual(status, 200)
+        altered = {**triage, "risk": "low"}
+        # Ensure this assertion remains meaningful if the test gateway's risk changes.
+        altered["risk"] = "high" if triage["risk"] == "low" else "low"
+        status, payload = orchestrator.handle(
+            "POST", "/plan/prepare", {"objective": "Revise uma proposta", "triage": altered}
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("alterada", payload["detail"])
+        self.assertEqual(orchestrator.gateway.plan_calls, 0)
 
     def test_typesafe_triage_is_parsed_from_mocked_provider(self) -> None:
         calls: list[tuple[str, dict[str, Any]]] = []
@@ -170,10 +213,20 @@ class OrchestratorTests(unittest.TestCase):
                 "usage": {"prompt_tokens": 40, "completion_tokens": 28, "cost": 0.0004},
             }, {}
 
-        config = settings(system_two_api_key="test-only", system_two_model="test/model")
+        config = settings(
+            system_two_api_key="test-only",
+            system_two_model="test/model",
+            system_two_input_usd_per_1k_tokens=0.0001,
+            system_two_output_usd_per_1k_tokens=0.0002,
+        )
         gateway = ProviderGateway(config, post_json=post)
-        triage = response_for_triage()
-        status, payload = self.make_orchestrator(config, gateway).handle("POST", "/plan", {"objective": "Organize o plano", "triage": triage})
+        orchestrator = self.make_orchestrator(config, gateway)
+        status, triage = orchestrator.handle("POST", "/triage", {"objective": "Organize o plano"})
+        self.assertEqual(status, 200)
+        status, preparation = orchestrator.handle("POST", "/plan/prepare", {"objective": "Organize o plano", "triage": triage})
+        self.assertEqual(status, 200)
+        self.assertEqual(preparation["status"], "ready")
+        status, payload = orchestrator.handle("POST", "/plan", {"objectiveId": preparation["objectiveId"], "estimateId": preparation["estimateId"]})
         self.assertEqual(status, 200)
         self.assertFalse(payload["simulated"])
         self.assertEqual(payload["provider"], "openrouter")
@@ -246,7 +299,9 @@ class OrchestratorTests(unittest.TestCase):
         status, triage = orchestrator.handle("POST", "/triage", {"objective": objective})
         self.assertEqual(status, 200)
         self.assertTrue(triage["objectiveId"])
-        status, plan = orchestrator.handle("POST", "/plan", {"objective": objective, "triage": triage})
+        status, preparation = orchestrator.handle("POST", "/plan/prepare", {"objective": objective, "triage": triage})
+        self.assertEqual(status, 200)
+        status, plan = orchestrator.handle("POST", "/plan", {"objectiveId": preparation["objectiveId"], "estimateId": preparation["estimateId"]})
         self.assertEqual(status, 200)
         restarted = Orchestrator(settings(), store=LocalStore(self.database_path))
         status, record = restarted.handle("GET", f"/objectives/{triage['objectiveId']}")
@@ -255,8 +310,8 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(record["triage"]["category"], triage["category"])
         self.assertEqual(record["plan"]["summary"], plan["summary"])
         page = restarted.handle("GET", "/timeline?limit=10")[1]
-        self.assertEqual(page["total"], 3)
-        self.assertEqual({item["eventType"] for item in page["items"]}, {"objective_received", "triage_completed", "plan_generated"})
+        self.assertEqual(page["total"], 5)
+        self.assertEqual({item["eventType"] for item in page["items"]}, {"objective_received", "triage_completed", "plan_estimated", "plan_authorized", "plan_generated"})
         self.assertTrue(all(item["objectiveId"] == triage["objectiveId"] for item in page["items"]))
 
     def test_timeline_events_are_immutable_at_sqlite_level(self) -> None:
@@ -285,14 +340,184 @@ class OrchestratorTests(unittest.TestCase):
                 "summary": "Plano isolado.", "tasks": [{"id": "one", "title": "Revisar", "assignee": "Planejamento", "nextStep": "Conferir o escopo."}], "nextSteps": ["Revisar"],
             })}}]}, {}
 
-        config = settings(system_two_api_key="test-only", system_two_model="test/model")
-        status, _plan = self.make_orchestrator(config, ProviderGateway(config, post_json=post)).handle(
-            "POST", "/plan", {"objective": "Prepare um plano sem incluir memória", "triage": triage}
+        config = settings(
+            system_two_api_key="test-only", system_two_model="test/model",
+            system_two_input_usd_per_1k_tokens=0.0001, system_two_output_usd_per_1k_tokens=0.0001,
         )
+        orchestrator = self.make_orchestrator(config, ProviderGateway(config, post_json=post))
+        _status, preparation = orchestrator.handle("POST", "/plan/prepare", {"objective": "Prepare um plano sem incluir memória", "triage": triage})
+        status, _plan = orchestrator.handle("POST", "/plan", {"objectiveId": preparation["objectiveId"], "estimateId": preparation["estimateId"]})
         self.assertEqual(status, 200)
         self.assertEqual(len(calls), 1)
         self.assertNotIn("sensível somente no SQLite", json.dumps(calls, ensure_ascii=False))
         self.assertNotIn("Local only", json.dumps(calls, ensure_ascii=False))
+
+    def test_cost_over_budget_creates_persistent_approval_without_calling_system_two(self) -> None:
+        config = settings(
+            system_two_api_key="test-only", system_two_model="test/model",
+            system_two_input_usd_per_1k_tokens=100, system_two_output_usd_per_1k_tokens=100,
+        )
+        gateway = StubGateway()
+        orchestrator = self.make_orchestrator(config, gateway)
+        _status, triage = orchestrator.handle("POST", "/triage", {"objective": "Prepare uma revisão mockada"})
+        status, preparation = orchestrator.handle("POST", "/plan/prepare", {"objective": "Prepare uma revisão mockada", "triage": triage})
+        self.assertEqual(status, 202)
+        self.assertEqual(preparation["status"], "approval_required")
+        self.assertEqual(preparation["approval"]["type"], "spend_above_limit")
+        self.assertGreater(preparation["approval"]["estimatedCostUsd"], 0.50)
+        self.assertEqual(gateway.plan_calls, 0)
+        restarted = Orchestrator(config, gateway, store=LocalStore(self.database_path))
+        pending = restarted.handle("GET", "/approvals?status=pending")[1]
+        self.assertEqual(pending["total"], 1)
+        self.assertEqual(pending["items"][0]["id"], preparation["approval"]["id"])
+
+    def test_approval_releases_one_plan_call_and_records_real_cost(self) -> None:
+        config = settings(
+            system_two_api_key="test-only", system_two_model="test/model",
+            system_two_input_usd_per_1k_tokens=100, system_two_output_usd_per_1k_tokens=100,
+        )
+        gateway = StubGateway(actual_cost_usd=0.12)
+        orchestrator = self.make_orchestrator(config, gateway)
+        _status, triage = orchestrator.handle("POST", "/triage", {"objective": "Planejar uma revisão mockada"})
+        _status, preparation = orchestrator.handle("POST", "/plan/prepare", {"objective": "Planejar uma revisão mockada", "triage": triage})
+        approval_id = preparation["approval"]["id"]
+        status, result = orchestrator.handle("POST", f"/approvals/{approval_id}/approve", {"decidedBy": "Giovani", "reason": "Liberado em teste mockado"})
+        self.assertEqual(status, 200)
+        self.assertEqual(result["approval"]["status"], "approved")
+        self.assertEqual(result["approval"]["decidedBy"], "Giovani")
+        self.assertEqual(result["plan"]["costUsd"], 0.12)
+        self.assertEqual(gateway.plan_calls, 1)
+        self.assertEqual(orchestrator.handle("POST", f"/approvals/{approval_id}/approve", {"decidedBy": "Giovani"})[0], 409)
+        self.assertEqual(gateway.plan_calls, 1)
+        budget = orchestrator.handle("GET", "/budget")[1]
+        self.assertEqual(budget["dailySpentUsd"], 0.12)
+        objective_budget = orchestrator.handle("GET", f"/objectives/{triage['objectiveId']}/budget")[1]
+        self.assertEqual(objective_budget["spentUsd"], 0.12)
+        self.assertEqual(objective_budget["planState"], "completed")
+        event_types = {event["eventType"] for event in orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]}
+        self.assertIn("approval_approved", event_types)
+        self.assertIn("plan_generated", event_types)
+
+    def test_high_risk_requires_approval_and_rejection_prevents_plan_call(self) -> None:
+        config = settings(
+            system_two_api_key="test-only", system_two_model="test/model",
+            system_two_input_usd_per_1k_tokens=0.00001, system_two_output_usd_per_1k_tokens=0.00001,
+        )
+        gateway = StubGateway(risk="high")
+        orchestrator = self.make_orchestrator(config, gateway)
+        _status, triage = orchestrator.handle("POST", "/triage", {"objective": "Ação de risco mockada"})
+        status, preparation = orchestrator.handle("POST", "/plan/prepare", {"objective": "Ação de risco mockada", "triage": triage})
+        self.assertEqual(status, 202)
+        self.assertEqual(preparation["approval"]["type"], "execute_plan")
+        self.assertEqual(preparation["approval"]["category"], "general")
+        self.assertEqual(preparation["approval"]["difficulty"], "low")
+        self.assertAlmostEqual(preparation["approval"]["confidence"], 0.82)
+        self.assertEqual(gateway.plan_calls, 0)
+        approval_id = preparation["approval"]["id"]
+        status, result = orchestrator.handle("POST", f"/approvals/{approval_id}/reject", {"decidedBy": "Giovani"})
+        self.assertEqual(status, 200)
+        self.assertEqual(result["approval"]["status"], "rejected")
+        self.assertEqual(gateway.plan_calls, 0)
+        self.assertEqual(orchestrator.handle("GET", f"/objectives/{triage['objectiveId']}")[1]["planState"], "rejected")
+        event_types = [event["eventType"] for event in orchestrator.handle("GET", "/timeline?limit=100")[1]["items"]]
+        self.assertIn("approval_rejected", event_types)
+
+    def test_high_risk_approval_rechecks_budget_before_releasing_plan(self) -> None:
+        config = settings(
+            system_two_api_key="test-only", system_two_model="test/model",
+            system_two_input_usd_per_1k_tokens=0.00001, system_two_output_usd_per_1k_tokens=0.00001,
+        )
+        gateway = StubGateway(risk="high")
+        orchestrator = self.make_orchestrator(config, gateway)
+        objective = "High-risk objective waits for a human budget review"
+        _status, triage = orchestrator.handle("POST", "/triage", {"objective": objective})
+        _status, preparation = orchestrator.handle("POST", "/plan/prepare", {"objective": objective, "triage": triage})
+        risk_approval = preparation["approval"]
+        self.assertEqual(risk_approval["type"], "execute_plan")
+
+        _status, budget = orchestrator.handle("PUT", "/budget", {"defaultObjectiveLimitUsd": 0, "dailyLimitUsd": 0})
+        self.assertEqual(budget["dailyRemainingUsd"], 0)
+        _status, decision = orchestrator.handle(
+            "POST", f"/approvals/{risk_approval['id']}/approve", {"decidedBy": "Giovani"}
+        )
+        self.assertEqual(decision["approval"]["type"], "spend_above_limit")
+        self.assertEqual(decision["approval"]["status"], "pending")
+        self.assertIsNone(decision["plan"])
+        self.assertEqual(gateway.plan_calls, 0)
+        self.assertEqual(orchestrator.handle("GET", f"/approvals/{risk_approval['id']}")[1]["status"], "expired")
+
+        _status, released = orchestrator.handle(
+            "POST", f"/approvals/{decision['approval']['id']}/approve", {"decidedBy": "Giovani"}
+        )
+        self.assertEqual(released["approval"]["status"], "approved")
+        self.assertIsNotNone(released["plan"])
+        self.assertEqual(gateway.plan_calls, 1)
+
+    def test_expired_approval_is_persisted_and_cannot_be_approved(self) -> None:
+        orchestrator = self.make_orchestrator(settings(), StubGateway(risk="high"))
+        _status, triage = orchestrator.handle("POST", "/triage", {"objective": "Expiração mockada"})
+        _status, preparation = orchestrator.handle("POST", "/plan/prepare", {"objective": "Expiração mockada", "triage": triage})
+        approval_id = preparation["approval"]["id"]
+        connection = sqlite3.connect(self.database_path)
+        try:
+            with connection:
+                connection.execute("UPDATE approvals SET expires_at='2000-01-01T00:00:00.000Z' WHERE id=?", (approval_id,))
+        finally:
+            connection.close()
+        self.assertEqual(orchestrator.handle("GET", "/approvals?status=pending")[1]["total"], 0)
+        expired = orchestrator.handle("GET", f"/approvals/{approval_id}")[1]
+        self.assertEqual(expired["status"], "expired")
+        self.assertEqual(orchestrator.handle("POST", f"/approvals/{approval_id}/approve", {"decidedBy": "Giovani"})[0], 409)
+        self.assertEqual(orchestrator.handle("GET", f"/objectives/{triage['objectiveId']}")[1]["planState"], "expired")
+        self.assertIn("approval_expired", {event["eventType"] for event in orchestrator.handle("GET", "/timeline")[1]["items"]})
+
+    def test_daily_actual_cost_accumulates_and_gates_following_objective(self) -> None:
+        config = settings(
+            system_two_api_key="test-only", system_two_model="test/model",
+            system_two_input_usd_per_1k_tokens=0.12, system_two_output_usd_per_1k_tokens=0.12,
+        )
+        gateway = StubGateway(actual_cost_usd=0.12)
+        orchestrator = self.make_orchestrator(config, gateway)
+        _status, _budget = orchestrator.handle("PUT", "/budget", {"defaultObjectiveLimitUsd": 0.50, "dailyLimitUsd": 0.20})
+        first_objective = "Primeiro objetivo para acumular custo"
+        _status, first_triage = orchestrator.handle("POST", "/triage", {"objective": first_objective})
+        status, first_preparation = orchestrator.handle("POST", "/plan/prepare", {"objective": first_objective, "triage": first_triage})
+        self.assertEqual(status, 200)
+        orchestrator.handle("POST", "/plan", {"objectiveId": first_preparation["objectiveId"], "estimateId": first_preparation["estimateId"]})
+        self.assertAlmostEqual(orchestrator.handle("GET", "/budget")[1]["dailySpentUsd"], 0.12)
+        second_objective = "Segundo objetivo para conferir teto diário"
+        _status, second_triage = orchestrator.handle("POST", "/triage", {"objective": second_objective})
+        status, second_preparation = orchestrator.handle("POST", "/plan/prepare", {"objective": second_objective, "triage": second_triage})
+        self.assertEqual(status, 202)
+        self.assertEqual(second_preparation["approval"]["type"], "spend_above_limit")
+        self.assertGreater(second_preparation["estimate"]["amountUsd"], 0.08)
+        self.assertEqual(gateway.plan_calls, 1)
+        self.assertAlmostEqual(orchestrator.handle("GET", "/budget")[1]["dailyRemainingUsd"], 0.08)
+
+    def test_budget_limits_are_editable_and_invalid_decisions_are_rejected(self) -> None:
+        orchestrator = self.make_orchestrator()
+        status, budget = orchestrator.handle("PUT", "/budget", {"defaultObjectiveLimitUsd": 0.25, "dailyLimitUsd": 1.25})
+        self.assertEqual(status, 200)
+        self.assertEqual(budget["defaultObjectiveLimitUsd"], 0.25)
+        self.assertEqual(budget["dailyLimitUsd"], 1.25)
+        self.assertEqual(orchestrator.handle("PUT", "/budget", {"defaultObjectiveLimitUsd": -1, "dailyLimitUsd": 1})[0], 422)
+        _status, triage = orchestrator.handle("POST", "/triage", {"objective": "Limite específico"})
+        status, objective_budget = orchestrator.handle("PUT", f"/objectives/{triage['objectiveId']}/budget", {"limitUsd": 0.10})
+        self.assertEqual(status, 200)
+        self.assertEqual(objective_budget["limitUsd"], 0.10)
+        self.assertEqual(orchestrator.handle("POST", "/approvals/00000000000000000000000000000000/approve", {"decidedBy": ""})[0], 422)
+
+    def test_missing_real_model_prices_are_shown_as_unknown_and_gate_system_two(self) -> None:
+        config = settings(system_two_api_key="test-only", system_two_model="test/model")
+        gateway = StubGateway()
+        orchestrator = self.make_orchestrator(config, gateway)
+        _status, triage = orchestrator.handle("POST", "/triage", {"objective": "Preço desconhecido"})
+        status, preparation = orchestrator.handle("POST", "/plan/prepare", {"objective": "Preço desconhecido", "triage": triage})
+        self.assertEqual(status, 202)
+        self.assertIsNone(preparation["estimate"]["amountUsd"])
+        self.assertIn("não configurado", preparation["estimate"]["basis"])
+        self.assertEqual(preparation["approval"]["estimatedCostUsd"], None)
+        self.assertEqual(gateway.plan_calls, 0)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,8 @@ export type TaskStatus =
   | 'completed'
   | 'rejected'
 
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected'
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired'
+export type ApprovalType = 'execute_plan' | 'spend_above_limit' | 'external_action'
 
 export type TeamFormation = 'solo' | 'duo' | 'team' | 'council'
 
@@ -54,6 +55,16 @@ export interface PersistedObjective {
   status: 'received' | 'triaged' | 'planned' | 'error'
   triage: SystemOneDecision | null
   plan: PlanResponse | null
+  planState: 'not_started' | 'ready' | 'pending_approval' | 'running' | 'completed' | 'failed' | 'rejected' | 'expired'
+  budgetLimitUsd: number | null
+  estimatedCostUsd: number | null
+  estimateBasis: string | null
+  estimateModel: string | null
+  actualCostUsd: number | null
+  providerCost: number | null
+  costUnit: string | null
+  costRecordedAt: string | null
+  currentApprovalId: string | null
   createdAt: string
   updatedAt: string
 }
@@ -75,32 +86,74 @@ export interface Task {
   status: TaskStatus
   evidence: string
   createdAt: string
-  estimatedCostUsd: number
+  estimatedCostUsd: number | null
   decision?: SystemOneDecision
   nextStep?: string
 }
 
-export interface Approval {
+export interface ApprovalRequest {
   id: string
-  taskId?: string
-  title: string
+  type: ApprovalType
+  objectiveId: string | null
+  objective: string | null
+  category: string | null
+  difficulty: string | null
+  confidence: number | null
   description: string
-  requestedBy: string
+  estimatedCostUsd: number | null
+  estimateBasis: string
+  risk: RiskLevel | null
   status: ApprovalStatus
+  requestedBy: string
+  decidedBy: string | null
+  decidedAt: string | null
+  decisionReason: string | null
   createdAt: string
+  expiresAt: string
 }
 
-export interface BudgetLine {
-  label: string
-  amountUsd: number
-  share: number
+export interface CostEstimate {
+  amountUsd: number | null
+  model: string | null
+  basis: string
+  inputTokens: number | null
+  outputTokens: number
+  pricingSource: 'configured' | 'simulated' | 'unavailable'
+  simulated: boolean
 }
 
-export interface SessionBudget {
-  simulated: true
-  capUsd: number
+export interface BudgetOverview {
+  defaultObjectiveLimitUsd: number
+  dailyLimitUsd: number
+  dailySpentUsd: number
+  dailyReservedUsd: number
+  dailyRemainingUsd: number
+  dateUtc: string
+  providerCostsToday: Array<{ unit: string; amount: number }>
+}
+
+export interface ObjectiveBudget {
+  objectiveId: string
+  limitUsd: number
   spentUsd: number
-  lines: BudgetLine[]
+  reservedUsd: number
+  remainingUsd: number
+  estimatedCostUsd: number | null
+  estimateBasis: string | null
+  estimateModel: string | null
+  actualCostUsd: number | null
+  providerCost: number | null
+  costUnit: string | null
+  planState: string
+}
+
+export type PlanPreparation =
+  | { status: 'ready'; objectiveId: string; estimateId: string; estimate: CostEstimate; budget: BudgetOverview & { objective: ObjectiveBudget } }
+  | { status: 'approval_required'; approval: ApprovalRequest; estimate: CostEstimate; budget: BudgetOverview & { objective: ObjectiveBudget } }
+
+export interface ApprovalDecisionResult {
+  approval: ApprovalRequest
+  plan: PlanResponse | null
 }
 
 export interface SystemOneRecommendation {
@@ -143,6 +196,8 @@ export interface PlanResponse {
   costUsd: number | null
   providerCost: number | null
   costUnit: string | null
+  estimatedCostUsd: number | null
+  estimateBasis: string
   usage: Record<string, number>
   summary: string
   tasks: PlanTask[]
@@ -180,8 +235,10 @@ export interface DaimonState {
   presence: PresenceMode
   agents: Agent[]
   tasks: Task[]
-  approvals: Approval[]
-  budget: SessionBudget
+  approvals: ApprovalRequest[]
+  budget: BudgetOverview
+  objectiveBudget: ObjectiveBudget | null
+  latestEstimate: CostEstimate | null
   timeline: TimelineEvent[]
   timelineTotal: number
   objectives: PersistedObjective[]

@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -15,6 +15,14 @@ EVENT_LABELS = {
     "memory_created": "Memória criada",
     "memory_updated": "Memória editada",
     "memory_deleted": "Memória apagada",
+    "plan_estimated": "Custo estimado",
+    "plan_authorized": "Plano autorizado pelo orçamento",
+    "approval_requested": "Aprovação solicitada",
+    "approval_approved": "Aprovação aceita",
+    "approval_rejected": "Aprovação recusada",
+    "approval_expired": "Aprovação expirada",
+    "approval_superseded": "Aprovação substituída",
+    "budget_updated": "Orçamento atualizado",
 }
 
 
@@ -23,6 +31,10 @@ class StoreError(Exception):
 
 
 class StoreNotFound(StoreError):
+    pass
+
+
+class StoreConflict(StoreError):
     pass
 
 
@@ -41,8 +53,10 @@ def decode(value: str | None) -> Any:
 class LocalStore:
     """Versioned local SQLite storage. Timeline rows are append-only."""
 
-    def __init__(self, database_path: Path) -> None:
+    def __init__(self, database_path: Path, default_objective_budget_usd: float = 0.50, daily_budget_usd: float = 2.00) -> None:
         self.database_path = Path(database_path)
+        self.default_objective_budget_usd = default_objective_budget_usd
+        self.daily_budget_usd = daily_budget_usd
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         self.migrate()
 
@@ -121,6 +135,56 @@ class LocalStore:
                     (timestamp(),),
                 )
                 connection.execute("PRAGMA user_version = 1")
+                current = 1
+            if current < 2:
+                for column in (
+                    "plan_state TEXT NOT NULL DEFAULT 'not_started' CHECK(plan_state IN ('not_started','ready','pending_approval','running','completed','failed','rejected','expired'))",
+                    "plan_estimate_id TEXT",
+                    "budget_limit_usd REAL CHECK(budget_limit_usd IS NULL OR budget_limit_usd >= 0)",
+                    "estimated_cost_usd REAL CHECK(estimated_cost_usd IS NULL OR estimated_cost_usd >= 0)",
+                    "estimate_basis TEXT",
+                    "estimate_model TEXT",
+                    "actual_cost_usd REAL CHECK(actual_cost_usd IS NULL OR actual_cost_usd >= 0)",
+                    "provider_cost REAL CHECK(provider_cost IS NULL OR provider_cost >= 0)",
+                    "cost_unit TEXT",
+                    "cost_recorded_at TEXT",
+                    "current_approval_id TEXT",
+                ):
+                    connection.execute(f"ALTER TABLE objectives ADD COLUMN {column}")
+                connection.execute(
+                    """CREATE TABLE approvals (
+                        id TEXT PRIMARY KEY,
+                        type TEXT NOT NULL CHECK(type IN ('execute_plan','spend_above_limit','external_action')),
+                        objective_id TEXT REFERENCES objectives(id),
+                        description TEXT NOT NULL,
+                        estimated_cost_usd REAL CHECK(estimated_cost_usd IS NULL OR estimated_cost_usd >= 0),
+                        estimate_basis TEXT NOT NULL,
+                        risk_level TEXT CHECK(risk_level IS NULL OR risk_level IN ('low','medium','high')),
+                        status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected','expired')),
+                        requested_by TEXT NOT NULL,
+                        decided_by TEXT,
+                        decided_at TEXT,
+                        decision_reason TEXT,
+                        created_at TEXT NOT NULL,
+                        expires_at TEXT NOT NULL,
+                        released_at TEXT,
+                        action_payload_json TEXT
+                    )"""
+                )
+                connection.execute("CREATE INDEX approvals_status_idx ON approvals(status, created_at DESC)")
+                connection.execute("CREATE INDEX approvals_objective_idx ON approvals(objective_id, created_at DESC)")
+                connection.execute(
+                    "CREATE TABLE budget_settings (id INTEGER PRIMARY KEY CHECK(id=1), default_objective_limit_usd REAL NOT NULL CHECK(default_objective_limit_usd >= 0), daily_limit_usd REAL NOT NULL CHECK(daily_limit_usd >= 0), updated_at TEXT NOT NULL)"
+                )
+                connection.execute(
+                    "INSERT INTO budget_settings(id,default_objective_limit_usd,daily_limit_usd,updated_at) VALUES(1,?,?,?)",
+                    (self.default_objective_budget_usd, self.daily_budget_usd, timestamp()),
+                )
+                connection.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(2, ?)",
+                    (timestamp(),),
+                )
+                connection.execute("PRAGMA user_version = 2")
 
     def _insert_event(
         self,
@@ -135,6 +199,412 @@ class LocalStore:
             "INSERT INTO timeline_events(id,event_type,actor,summary,objective_id,objective_text,occurred_at) VALUES(?,?,?,?,?,?,?)",
             (uuid4().hex, event_type, actor[:120], summary[:1000], objective_id, objective_text, timestamp()),
         )
+
+    @staticmethod
+    def _day_bounds() -> tuple[str, str, str]:
+        now = datetime.now(timezone.utc)
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        end = start + timedelta(days=1)
+        return start.isoformat(timespec="milliseconds").replace("+00:00", "Z"), end.isoformat(timespec="milliseconds").replace("+00:00", "Z"), start.date().isoformat()
+
+    def _budget_snapshot(self, connection: sqlite3.Connection, objective: sqlite3.Row | None = None) -> dict[str, Any]:
+        settings = connection.execute("SELECT * FROM budget_settings WHERE id=1").fetchone()
+        day_start, day_end, today = self._day_bounds()
+        daily_spent = connection.execute(
+            "SELECT COALESCE(SUM(actual_cost_usd),0) FROM objectives WHERE cost_recorded_at >= ? AND cost_recorded_at < ?",
+            (day_start, day_end),
+        ).fetchone()[0]
+        daily_reserved = connection.execute(
+            "SELECT COALESCE(SUM(estimated_cost_usd),0) FROM objectives WHERE plan_state='running' AND actual_cost_usd IS NULL AND estimated_cost_usd IS NOT NULL",
+        ).fetchone()[0]
+        provider_rows = connection.execute(
+            "SELECT cost_unit, SUM(provider_cost) AS amount FROM objectives WHERE cost_recorded_at >= ? AND cost_recorded_at < ? AND provider_cost IS NOT NULL AND cost_unit IS NOT NULL GROUP BY cost_unit",
+            (day_start, day_end),
+        ).fetchall()
+        result = {
+            "defaultObjectiveLimitUsd": settings["default_objective_limit_usd"],
+            "dailyLimitUsd": settings["daily_limit_usd"],
+            "dailySpentUsd": daily_spent,
+            "dailyReservedUsd": daily_reserved,
+            "dailyRemainingUsd": max(0.0, settings["daily_limit_usd"] - daily_spent - daily_reserved),
+            "dateUtc": today,
+            "providerCostsToday": [{"unit": row["cost_unit"], "amount": row["amount"]} for row in provider_rows],
+        }
+        if objective is not None:
+            objective_spent = objective["actual_cost_usd"] or 0.0
+            objective_reserved = objective["estimated_cost_usd"] or 0.0 if objective["plan_state"] == "running" and objective["actual_cost_usd"] is None else 0.0
+            limit = objective["budget_limit_usd"] if objective["budget_limit_usd"] is not None else settings["default_objective_limit_usd"]
+            result["objective"] = {
+                "objectiveId": objective["id"],
+                "limitUsd": limit,
+                "spentUsd": objective_spent,
+                "reservedUsd": objective_reserved,
+                "remainingUsd": max(0.0, limit - objective_spent - objective_reserved),
+                "estimatedCostUsd": objective["estimated_cost_usd"],
+                "estimateBasis": objective["estimate_basis"],
+                "estimateModel": objective["estimate_model"],
+                "actualCostUsd": objective["actual_cost_usd"],
+                "providerCost": objective["provider_cost"],
+                "costUnit": objective["cost_unit"],
+                "planState": objective["plan_state"],
+            }
+        return result
+
+    def get_budget_overview(self) -> dict[str, Any]:
+        with self._connection() as connection:
+            return self._budget_snapshot(connection)
+
+    def get_objective_budget(self, objective_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            objective = connection.execute("SELECT * FROM objectives WHERE id=?", (objective_id,)).fetchone()
+            if objective is None:
+                return None
+            overview = self._budget_snapshot(connection, objective)["objective"]
+        return overview
+
+    def update_budget_settings(self, default_objective_limit_usd: float, daily_limit_usd: float, actor: str) -> dict[str, Any]:
+        with self._connection() as connection:
+            connection.execute(
+                "UPDATE budget_settings SET default_objective_limit_usd=?,daily_limit_usd=?,updated_at=? WHERE id=1",
+                (default_objective_limit_usd, daily_limit_usd, timestamp()),
+            )
+            self._insert_event(
+                connection,
+                "budget_updated",
+                actor,
+                f"Limite por objetivo: US${default_objective_limit_usd:.4f}; teto diário: US${daily_limit_usd:.4f}.",
+            )
+            return self._budget_snapshot(connection)
+
+    def update_objective_budget(self, objective_id: str, limit_usd: float, actor: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT objective FROM objectives WHERE id=?", (objective_id,)).fetchone()
+            if row is None:
+                return None
+            connection.execute("UPDATE objectives SET budget_limit_usd=?,updated_at=? WHERE id=?", (limit_usd, timestamp(), objective_id))
+            self._insert_event(connection, "budget_updated", actor, f"Limite específico do objetivo definido em US${limit_usd:.4f}.", objective_id, row["objective"])
+            objective = connection.execute("SELECT * FROM objectives WHERE id=?", (objective_id,)).fetchone()
+            return self._budget_snapshot(connection, objective)["objective"]
+
+    @staticmethod
+    def _approval_record(row: sqlite3.Row) -> dict[str, Any]:
+        action = decode(row["action_payload_json"])
+        triage = action.get("triage") if isinstance(action, dict) else None
+        triage = triage if isinstance(triage, dict) else {}
+        return {
+            "id": row["id"],
+            "type": row["type"],
+            "objectiveId": row["objective_id"],
+            "objective": row["objective"],
+            "category": triage.get("category"),
+            "difficulty": triage.get("difficulty"),
+            "confidence": triage.get("confidence"),
+            "description": row["description"],
+            "estimatedCostUsd": row["estimated_cost_usd"],
+            "estimateBasis": row["estimate_basis"],
+            "risk": row["risk_level"],
+            "status": row["status"],
+            "requestedBy": row["requested_by"],
+            "decidedBy": row["decided_by"],
+            "decidedAt": row["decided_at"],
+            "decisionReason": row["decision_reason"],
+            "createdAt": row["created_at"],
+            "expiresAt": row["expires_at"],
+        }
+
+    def _approval_row(self, connection: sqlite3.Connection, approval_id: str) -> sqlite3.Row | None:
+        return connection.execute(
+            "SELECT approvals.*, objectives.objective FROM approvals LEFT JOIN objectives ON objectives.id=approvals.objective_id WHERE approvals.id=?",
+            (approval_id,),
+        ).fetchone()
+
+    def _expire_stale(self, connection: sqlite3.Connection, current_time: str) -> int:
+        rows = connection.execute(
+            "SELECT id,objective_id FROM approvals WHERE status='pending' AND expires_at<=?",
+            (current_time,),
+        ).fetchall()
+        for row in rows:
+            connection.execute(
+                "UPDATE approvals SET status='expired',decided_by='Daimon OS',decided_at=?,decision_reason='Prazo de 24 horas encerrado.' WHERE id=? AND status='pending'",
+                (current_time, row["id"]),
+            )
+            objective_text = None
+            if row["objective_id"]:
+                objective = connection.execute("SELECT objective FROM objectives WHERE id=?", (row["objective_id"],)).fetchone()
+                objective_text = objective["objective"] if objective else None
+                connection.execute(
+                    "UPDATE objectives SET plan_state='expired',updated_at=? WHERE id=? AND current_approval_id=? AND plan_state='pending_approval'",
+                    (current_time, row["objective_id"], row["id"]),
+                )
+            self._insert_event(connection, "approval_expired", "Daimon OS", "Pedido expirou sem decisão humana.", row["objective_id"], objective_text)
+        return len(rows)
+
+    def expire_stale_approvals(self) -> int:
+        with self._connection() as connection:
+            return self._expire_stale(connection, timestamp())
+
+    def list_approvals(self, status: str, limit: int, offset: int) -> dict[str, Any]:
+        self.expire_stale_approvals()
+        where = " WHERE approvals.status=?" if status != "all" else ""
+        parameters: tuple[Any, ...] = (status, limit, offset) if status != "all" else (limit, offset)
+        count_parameters: tuple[Any, ...] = (status,) if status != "all" else ()
+        with self._connection() as connection:
+            total = connection.execute(f"SELECT COUNT(*) FROM approvals{where}", count_parameters).fetchone()[0]
+            rows = connection.execute(
+                f"SELECT approvals.*,objectives.objective FROM approvals LEFT JOIN objectives ON objectives.id=approvals.objective_id{where} ORDER BY approvals.created_at DESC,approvals.rowid DESC LIMIT ? OFFSET ?",
+                parameters,
+            ).fetchall()
+        return {"items": [self._approval_record(row) for row in rows], "total": total, "limit": limit, "offset": offset}
+
+    def get_approval(self, approval_id: str) -> dict[str, Any] | None:
+        self.expire_stale_approvals()
+        with self._connection() as connection:
+            row = self._approval_row(connection, approval_id)
+        return self._approval_record(row) if row else None
+
+    def _insert_approval(
+        self,
+        connection: sqlite3.Connection,
+        objective_row: sqlite3.Row,
+        approval_type: str,
+        description: str,
+        estimate: dict[str, Any],
+        risk: str,
+        action_payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        approval_id = uuid4().hex
+        created = datetime.now(timezone.utc)
+        created_at = created.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        expires_at = (created + timedelta(hours=24)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        connection.execute(
+            "INSERT INTO approvals(id,type,objective_id,description,estimated_cost_usd,estimate_basis,risk_level,status,requested_by,created_at,expires_at,action_payload_json) VALUES(?,?,?,?,?,?,?,'pending','Daimon OS',?,?,?)",
+            (approval_id, approval_type, objective_row["id"], description, estimate["amountUsd"], estimate["basis"], risk, created_at, expires_at, encode(action_payload)),
+        )
+        connection.execute(
+            "UPDATE objectives SET plan_state='pending_approval',current_approval_id=?,updated_at=? WHERE id=?",
+            (approval_id, created_at, objective_row["id"]),
+        )
+        estimate_amount = estimate["amountUsd"]
+        amount_label = "não informada" if estimate_amount is None else f"US${estimate_amount:.6f}"
+        self._insert_event(
+            connection,
+            "approval_requested",
+            "Daimon OS",
+            f"{approval_type}: {description} Estimativa: {amount_label}.",
+            objective_row["id"],
+            objective_row["objective"],
+        )
+        row = self._approval_row(connection, approval_id)
+        return self._approval_record(row)
+
+    def prepare_plan(
+        self,
+        objective_id: str,
+        objective_text: str,
+        triage: dict[str, Any],
+        estimate: dict[str, Any],
+        decided_by: str = "Daimon OS",
+    ) -> dict[str, Any]:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            objective = connection.execute("SELECT * FROM objectives WHERE id=?", (objective_id,)).fetchone()
+            if objective is None:
+                raise StoreNotFound("Objetivo persistido não encontrado.")
+            if objective["objective"] != objective_text:
+                raise StoreConflict("O objetivo não corresponde à triagem persistida.")
+            if decode(objective["triage_json"]) != triage:
+                raise StoreConflict("A triagem enviada foi alterada após a classificação.")
+            if objective["plan_state"] == "pending_approval" and objective["current_approval_id"]:
+                approval_row = self._approval_row(connection, objective["current_approval_id"])
+                return {"status": "approval_required", "approval": self._approval_record(approval_row), "estimate": estimate, "budget": self._budget_snapshot(connection, objective)}
+            if objective["plan_state"] != "not_started":
+                raise StoreConflict("Este objetivo já passou pelo portão de planejamento.")
+
+            budget = self._budget_snapshot(connection, objective)
+            objective_budget = budget["objective"]
+            amount = estimate["amountUsd"]
+            objective_exceeded = amount is None or amount > objective_budget["remainingUsd"]
+            daily_exceeded = amount is None or amount > budget["dailyRemainingUsd"]
+            risk_high = triage["risk"] == "high"
+            plan_estimate_id = uuid4().hex
+            connection.execute(
+                "UPDATE objectives SET plan_estimate_id=?,estimated_cost_usd=?,estimate_basis=?,estimate_model=?,updated_at=? WHERE id=?",
+                (plan_estimate_id, amount, estimate["basis"], estimate["model"], timestamp(), objective_id),
+            )
+            amount_label = "não informada" if amount is None else f"US${amount:.6f}"
+            gate_reasons = []
+            if risk_high:
+                gate_reasons.append("risco alto")
+            if objective_exceeded:
+                gate_reasons.append("estimativa acima do limite do objetivo ou indisponível")
+            if daily_exceeded:
+                gate_reasons.append("estimativa acima do teto diário ou indisponível")
+            self._insert_event(
+                connection,
+                "plan_estimated",
+                "Daimon OS",
+                f"Estimativa System Two: {amount_label}. Limite deste objetivo US${objective_budget['limitUsd']:.4f}; gasto diário US${budget['dailySpentUsd']:.4f} de US${budget['dailyLimitUsd']:.4f}. {'Aprovação necessária: ' + ', '.join(gate_reasons) + '.' if gate_reasons else 'Dentro dos limites.'}",
+                objective_id,
+                objective_text,
+            )
+            if risk_high or objective_exceeded or daily_exceeded:
+                approval_type = "execute_plan" if risk_high and not (objective_exceeded or daily_exceeded) else "spend_above_limit"
+                description = (
+                    f"Autorizar a próxima etapa de planejamento para este objetivo. Risco da triagem: {triage['risk']}. "
+                    f"Custo estimado: {amount_label}. {estimate['basis']} Nenhuma ferramenta será executada nesta etapa."
+                )
+                approval = self._insert_approval(
+                    connection,
+                    objective,
+                    approval_type,
+                    description,
+                    estimate,
+                    triage["risk"],
+                    {"objectiveId": objective_id, "objective": objective_text, "triage": triage, "estimateId": plan_estimate_id},
+                )
+                current = connection.execute("SELECT * FROM objectives WHERE id=?", (objective_id,)).fetchone()
+                return {"status": "approval_required", "approval": approval, "estimate": estimate, "budget": self._budget_snapshot(connection, current)}
+
+            connection.execute("UPDATE objectives SET plan_state='ready' WHERE id=?", (objective_id,))
+            current = connection.execute("SELECT * FROM objectives WHERE id=?", (objective_id,)).fetchone()
+            return {"status": "ready", "objectiveId": objective_id, "estimateId": plan_estimate_id, "estimate": estimate, "budget": self._budget_snapshot(connection, current)}
+
+    def start_plan(self, objective_id: str, estimate_id: str) -> dict[str, Any]:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            objective = connection.execute("SELECT * FROM objectives WHERE id=?", (objective_id,)).fetchone()
+            if objective is None:
+                raise StoreNotFound("Objetivo persistido não encontrado.")
+            if objective["plan_state"] != "ready" or objective["plan_estimate_id"] != estimate_id:
+                raise StoreConflict("Esta estimativa já foi consumida ou não corresponde ao objetivo.")
+            budget = self._budget_snapshot(connection, objective)
+            amount = objective["estimated_cost_usd"]
+            exceeded = amount is None or amount > budget["objective"]["remainingUsd"] or amount > budget["dailyRemainingUsd"]
+            if exceeded:
+                estimate = {"amountUsd": amount, "basis": objective["estimate_basis"], "model": objective["estimate_model"]}
+                amount_label = "não informado" if amount is None else f"US${amount:.6f}"
+                description = f"O orçamento mudou desde a estimativa. Autorizar o gasto estimado de {amount_label}? {objective['estimate_basis']}"
+                approval = self._insert_approval(
+                    connection,
+                    objective,
+                    "spend_above_limit",
+                    description,
+                    estimate,
+                    self._objective_triage_risk(objective),
+                    {"objectiveId": objective_id, "objective": objective["objective"], "triage": decode(objective["triage_json"]), "estimateId": estimate_id},
+                )
+                current = connection.execute("SELECT * FROM objectives WHERE id=?", (objective_id,)).fetchone()
+                return {"status": "approval_required", "approval": approval, "estimate": estimate, "budget": self._budget_snapshot(connection, current)}
+            connection.execute("UPDATE objectives SET plan_state='running',updated_at=? WHERE id=? AND plan_state='ready'", (timestamp(), objective_id))
+            self._insert_event(connection, "plan_authorized", "Orçamento local", f"Estimativa de US${amount:.6f} autorizada dentro dos limites.", objective_id, objective["objective"])
+            return {"status": "started", "objective": objective["objective"], "triage": decode(objective["triage_json"]), "estimate": {"amountUsd": amount, "basis": objective["estimate_basis"], "model": objective["estimate_model"]}}
+
+    @staticmethod
+    def _objective_triage_risk(objective: sqlite3.Row) -> str:
+        triage = decode(objective["triage_json"])
+        return triage.get("risk", "low") if isinstance(triage, dict) else "low"
+
+    def decide_approval(self, approval_id: str, decision: str, decided_by: str, reason: str | None) -> dict[str, Any]:
+        self.expire_stale_approvals()
+        current_time = timestamp()
+        expired = False
+        result: dict[str, Any] | None = None
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = self._approval_row(connection, approval_id)
+            if row is None:
+                raise StoreNotFound("Pedido de aprovação não encontrado.")
+            if row["status"] != "pending":
+                raise StoreConflict("Este pedido já foi decidido ou expirou.")
+            if row["expires_at"] <= current_time:
+                connection.execute(
+                    "UPDATE approvals SET status='expired',decided_by='Daimon OS',decided_at=?,decision_reason='Prazo de 24 horas encerrado.' WHERE id=? AND status='pending'",
+                    (current_time, approval_id),
+                )
+                if row["objective_id"]:
+                    connection.execute(
+                        "UPDATE objectives SET plan_state='expired',updated_at=? WHERE id=? AND current_approval_id=? AND plan_state='pending_approval'",
+                        (current_time, row["objective_id"], approval_id),
+                    )
+                self._insert_event(connection, "approval_expired", "Daimon OS", "Pedido expirou sem decisão humana.", row["objective_id"], row["objective"])
+                expired = True
+            elif decision == "approve" and row["type"] == "execute_plan" and row["objective_id"]:
+                action = decode(row["action_payload_json"])
+                objective = connection.execute("SELECT * FROM objectives WHERE id=?", (row["objective_id"],)).fetchone()
+                budget = self._budget_snapshot(connection, objective) if objective is not None else None
+                amount = row["estimated_cost_usd"]
+                budget_changed = (
+                    objective is None
+                    or budget is None
+                    or amount is None
+                    or amount > budget["objective"]["remainingUsd"]
+                    or amount > budget["dailyRemainingUsd"]
+                )
+                if budget_changed and objective is not None and isinstance(action, dict):
+                    reason_text = "Limites alterados enquanto a aprovação de risco aguardava decisão."
+                    connection.execute(
+                        "UPDATE approvals SET status='expired',decided_by='Daimon OS',decided_at=?,decision_reason=? WHERE id=? AND status='pending'",
+                        (current_time, reason_text, approval_id),
+                    )
+                    self._insert_event(
+                        connection,
+                        "approval_superseded",
+                        "Daimon OS",
+                        "A aprovação de risco foi substituída porque os limites mudaram. Foi aberto um pedido explícito de gasto acima do limite.",
+                        row["objective_id"],
+                        row["objective"],
+                    )
+                    amount_label = "não informado" if amount is None else f"US${amount:.6f}"
+                    follow_up = self._insert_approval(
+                        connection,
+                        objective,
+                        "spend_above_limit",
+                        f"O orçamento mudou enquanto este plano aguardava aprovação. Autorizar a geração única do plano, com estimativa {amount_label}? {row['estimate_basis']}",
+                        {"amountUsd": amount, "basis": row["estimate_basis"], "model": objective["estimate_model"]},
+                        row["risk_level"] or self._objective_triage_risk(objective),
+                        action,
+                    )
+                    result = {"approval": follow_up, "action": None}
+                else:
+                    new_status = "approved"
+                    connection.execute(
+                        "UPDATE approvals SET status=?,decided_by=?,decided_at=?,decision_reason=?,released_at=? WHERE id=? AND status='pending'",
+                        (new_status, decided_by, current_time, reason, current_time, approval_id),
+                    )
+                    connection.execute(
+                        "UPDATE objectives SET plan_state='running',updated_at=? WHERE id=? AND current_approval_id=? AND plan_state='pending_approval'",
+                        (current_time, row["objective_id"], approval_id),
+                    )
+                    summary = f"{decided_by} aprovou o pedido."
+                    if reason:
+                        summary += f" Motivo: {reason}"
+                    self._insert_event(connection, "approval_approved", decided_by, summary, row["objective_id"], row["objective"])
+                    updated = self._approval_row(connection, approval_id)
+                    result = {"approval": self._approval_record(updated), "action": action}
+            else:
+                new_status = "approved" if decision == "approve" else "rejected"
+                event_type = "approval_approved" if decision == "approve" else "approval_rejected"
+                connection.execute(
+                    "UPDATE approvals SET status=?,decided_by=?,decided_at=?,decision_reason=?,released_at=? WHERE id=? AND status='pending'",
+                    (new_status, decided_by, current_time, reason, current_time if decision == "approve" else None, approval_id),
+                )
+                if row["objective_id"]:
+                    next_plan_state = "running" if decision == "approve" else "rejected"
+                    connection.execute(
+                        "UPDATE objectives SET plan_state=?,updated_at=? WHERE id=? AND current_approval_id=? AND plan_state='pending_approval'",
+                        (next_plan_state, current_time, row["objective_id"], approval_id),
+                    )
+                summary = f"{decided_by} {'aprovou' if decision == 'approve' else 'recusou'} o pedido."
+                if reason:
+                    summary += f" Motivo: {reason}"
+                self._insert_event(connection, event_type, decided_by, summary, row["objective_id"], row["objective"])
+                updated = self._approval_row(connection, approval_id)
+                result = {"approval": self._approval_record(updated), "action": decode(row["action_payload_json"]) if decision == "approve" else None}
+        if expired:
+            raise StoreConflict("Este pedido expirou sem decisão.")
+        if result is None:
+            raise StoreConflict("Não foi possível registrar a decisão.")
+        return result
 
     def create_objective(self, objective: str) -> str:
         objective_id = uuid4().hex
@@ -177,23 +647,22 @@ class LocalStore:
             )
 
     def save_plan(self, objective_id: str, plan: dict[str, Any], triage: dict[str, Any]) -> None:
+        actual_cost_usd = plan.get("costUsd")
+        provider_cost = plan.get("providerCost")
+        cost_unit = plan.get("costUnit")
+        recorded_at = timestamp() if actual_cost_usd is not None or provider_cost is not None else None
         with self._connection() as connection:
             row = connection.execute("SELECT objective FROM objectives WHERE id = ?", (objective_id,)).fetchone()
             if row is None:
                 raise StoreNotFound("Objetivo persistido não encontrado.")
             connection.execute(
-                "UPDATE objectives SET status='planned', triage_json=?, plan_json=?, updated_at=? WHERE id=?",
-                (encode(triage), encode(plan), timestamp(), objective_id),
+                "UPDATE objectives SET status='planned',plan_state='completed',triage_json=?,plan_json=?,actual_cost_usd=?,provider_cost=?,cost_unit=?,cost_recorded_at=?,updated_at=? WHERE id=?",
+                (encode(triage), encode(plan), actual_cost_usd, provider_cost, cost_unit, recorded_at, timestamp(), objective_id),
             )
             model = plan.get("model") or "sem modelo informado"
-            provider_cost = plan.get("providerCost")
-            cost_unit = plan.get("costUnit") or "unidades do provedor"
-            if provider_cost is None and plan.get("costUsd") is not None:
-                provider_cost = plan.get("costUsd")
-                cost_unit = "USD informado"
-            cost = ""
+            cost = f" · custo real US${actual_cost_usd:.6f}" if actual_cost_usd is not None else " · custo real em USD não informado"
             if provider_cost is not None:
-                cost = f" · custo {provider_cost} {cost_unit}"
+                cost += f" · custo informado pelo provedor {provider_cost} {cost_unit or 'unidades'}"
             self._insert_event(
                 connection,
                 "plan_generated",
@@ -209,7 +678,7 @@ class LocalStore:
             if row is None:
                 return
             connection.execute(
-                "UPDATE objectives SET status='error', updated_at=? WHERE id=?",
+                "UPDATE objectives SET status='error',plan_state=CASE WHEN plan_state='running' THEN 'failed' ELSE plan_state END,updated_at=? WHERE id=?",
                 (timestamp(), objective_id),
             )
             self._insert_event(
@@ -240,8 +709,18 @@ class LocalStore:
             "id": row["id"],
             "objective": row["objective"],
             "status": row["status"],
+            "planState": row["plan_state"],
             "triage": decode(row["triage_json"]),
             "plan": decode(row["plan_json"]),
+            "budgetLimitUsd": row["budget_limit_usd"],
+            "estimatedCostUsd": row["estimated_cost_usd"],
+            "estimateBasis": row["estimate_basis"],
+            "estimateModel": row["estimate_model"],
+            "actualCostUsd": row["actual_cost_usd"],
+            "providerCost": row["provider_cost"],
+            "costUnit": row["cost_unit"],
+            "costRecordedAt": row["cost_recorded_at"],
+            "currentApprovalId": row["current_approval_id"],
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }
