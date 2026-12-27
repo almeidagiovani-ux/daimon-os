@@ -1,0 +1,16 @@
+#!/bin/sh
+set -u
+
+pipewire >/dev/null 2>&1 &
+pipewire_pid=$!
+wireplumber >/dev/null 2>&1 &
+wireplumber_pid=$!
+pipewire-pulse >/dev/null 2>&1 &
+pulse_pid=$!
+
+cage -- /usr/bin/daimon-os
+status=$?
+
+kill "$pipewire_pid" "$wireplumber_pid" "$pulse_pid" 2>/dev/null || true
+wait "$pipewire_pid" "$wireplumber_pid" "$pulse_pid" 2>/dev/null || true
+exit "$status"

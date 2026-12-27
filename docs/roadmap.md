@@ -22,7 +22,7 @@ Implementados o projeto Tauri 2 para Windows, ícones derivados da marca âmbar,
 
 ## 6. Linux e instalador
 
-Construir a imagem Linux bootável, mínima e imutável, e um instalador genérico por papel que peça “API System One” e “API System Two”.
+Fundação adicionada em `os/` para uma imagem live Debian 13 Trixie amd64, Cage/Tauri, sidecar, setup de chaves no primeiro boot, volume `DAIMON_DATA` e scripts de build/VM. O build e a prova visual continuam pendentes porque WSL e QEMU não estão acessíveis neste ambiente. Ainda falta medir o ISO, validar o hardware Kingston, implementar layout e atualização A/B com rollback, integrar Chromium como ferramenta e aprovar separadamente qualquer gravação física.
 
 ## 7. Skills e governança
 

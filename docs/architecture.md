@@ -59,3 +59,15 @@
 - Tarefas e estados de execução são lidos dos registros persistidos. As aprovações são auditadas e autorizam apenas a chamada de ferramenta descrita, uma vez. Falhas, recusas e resultados incertos após reinício param a sequência, sem repetição automática.
 - A classificação simulada é heurística demonstrativa e não é adequada a decisões reais de segurança. A triagem externa também não substitui julgamento humano.
 - Não há integração de contas, login, telemetria nem chamada automática a provedor enquanto não houver credenciais e modelo configurados.
+
+## Fundação de imagem Linux
+
+`os/` contém a composição planejada de uma imagem Debian 13 Trixie amd64 usando `live-build`, com mirror apontado ao snapshot de 2026-12-23. A escolha conserva o runtime WebKitGTK 4.1 exigido pela casca Tauri 2 e permite construir um live system com lista de pacotes, hooks e arquivos inspecionáveis. A estimativa preliminar é 1,2–2,0 GB de ISO e 2,5–4,0 GB instalado, sem medições de build.
+
+O boot usa kernel e firmware Debian, NetworkManager, PipeWire, Cage e uma única janela Tauri em tela cheia. A imagem não inclui uma área de trabalho completa. Chromium só entra por opção de build e não é iniciado, recebe conta ou perfil. A skill web atual continua sendo um cliente HTTP limitado, sem integração de automação com Chromium.
+
+O sistema raiz é SquashFS somente leitura com overlay temporário em RAM. O app exige a montagem ext4 `LABEL=DAIMON_DATA` em `/home/daimon/.local/share/com.daimon.os`; o sidecar grava `.env` com modo 0600 e SQLite nesse volume. Quando o volume está ausente ou sem escrita, o kiosk para e não cai para uma pasta temporária. O build não lê `.env` do repositório.
+
+O layout em `os/layout/usb-layout.json` propõe GPT, ESP, slots `DAIMON_A` e `DAIMON_B`, e `DAIMON_DATA` ocupando o espaço restante. Esse arquivo é apenas proposta. A imagem atual não implementa gravador de partições nem atualização A/B. O rollback planejado escreve a versão seguinte no slot inativo, verifica um boot e mantém o slot anterior até promoção. Remover o dispositivo durante escrita pode perder alterações recentes ou corromper SQLite. O volume não é criptografado.
+
+O script de build usa caches, pacotes npm/pip, Rustup/Cargo e temporários sob `E:\daimon-os`. O chroot do `live-build` precisa de filesystem ext4 dentro de ambiente Linux cujo disco virtual resida no pendrive. O host desta execução negou acesso ao WSL e não possui `live-build` ou QEMU, então ainda não foram produzidos ISO, hash, tamanho medido nem prova de boot. A prova definida por `bash os/scripts/test-vm.sh` deixa a VM sem rede e pede confirmação visual de `ORQUESTRADOR · SIMULADO` após deixar as perguntas de API vazias.

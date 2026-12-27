@@ -40,7 +40,11 @@ Thumbs.db
 **/src-tauri/target/
 **/src-tauri/gen/
 apps/shell/src-tauri/binaries/*.exe
+apps/shell/src-tauri/binaries/daimon-orchestrator-*-unknown-linux-gnu
 apps/shell/.build-site/
 apps/shell/.build-venv/
 apps/shell/src-tauri/*.msi
 apps/shell/src-tauri/*.exe
+
+# Linux image build output and VM fixtures
+os/output/

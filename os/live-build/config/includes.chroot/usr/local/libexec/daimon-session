@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+data_dir=/home/daimon/.local/share/com.daimon.os
+if ! mountpoint -q "$data_dir"; then
+  printf '\nO volume DAIMON_DATA não está montado.\n'
+  printf 'O Daimon foi interrompido para não guardar chaves ou banco no sistema temporário.\n'
+  printf 'Desligue o computador, confira o volume de dados e inicialize novamente.\n\n'
+  exec /bin/bash --login
+fi
+
+if ! findmnt -rn -M "$data_dir" -o OPTIONS | grep -qw rw || [ ! -w "$data_dir" ]; then
+  printf '\nO volume DAIMON_DATA não está gravável. O Daimon não será iniciado.\n\n'
+  exec /bin/bash --login
+fi
+
+/usr/local/libexec/daimon-first-boot
+export DAIMON_DESKTOP_DATA_DIR="$data_dir"
+export XDG_DATA_HOME=/home/daimon/.local/share
+exec dbus-run-session -- /usr/local/libexec/daimon-kiosk

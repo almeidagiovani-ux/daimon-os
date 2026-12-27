@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "status": "proposal-only-no-device-writes",
+  "target": "Kingston USB approximately 120 GB",
+  "partitionTable": "GPT",
+  "partitions": [
+    {
+      "name": "EFI",
+      "sizeMiB": 512,
+      "filesystem": "FAT32",
+      "mount": "/boot/efi",
+      "purpose": "UEFI boot files"
+    },
+    {
+      "name": "DAIMON_A",
+      "sizeGiB": 8,
+      "filesystem": "ext4",
+      "mount": null,
+      "purpose": "Current immutable system slot"
+    },
+    {
+      "name": "DAIMON_B",
+      "sizeGiB": 8,
+      "filesystem": "ext4",
+      "mount": null,
+      "purpose": "Inactive update and rollback system slot"
+    },
+    {
+      "name": "DAIMON_DATA",
+      "sizeGiB": null,
+      "filesystem": "ext4",
+      "mount": "/home/daimon/.local/share/com.daimon.os",
+      "purpose": "SQLite, inbox, workspace and provider .env"
+    }
+  ],
+  "rollback": {
+    "policy": "write-new-image-to-inactive-slot, verify, then change default slot",
+    "keepPreviousSlotUntil": "new slot has passed a health boot",
+    "dataPartitionTouchedByUpdate": false
+  },
+  "approvalRequiredBeforeUse": true,
+  "note": "Sizes and partition commands are not yet approved for execution. Never infer a physical device from this file."
+}

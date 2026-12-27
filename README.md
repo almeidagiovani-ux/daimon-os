@@ -8,6 +8,8 @@ A interface conversa com o orquestrador local para saúde, triagem, estimativas,
 
 A configuração Tauri e o ciclo do sidecar Python estão implementados. O sidecar é iniciado pelo app quando não há um orquestrador saudável na porta local 8000. Ao fechar, o app encerra somente o processo filho que iniciou. O build nativo ainda exige a toolchain Windows descrita abaixo.
 
+A fundação da imagem live Linux foi acrescentada em `os/`. Ela define Debian 13 Trixie, uma sessão de aplicação única Cage/Tauri, o sidecar Python, setup de chaves no primeiro boot e volume de dados separado. Ainda não há ISO validado nem prova em VM nesta revisão. Nenhum dispositivo foi gravado.
+
 ## Pré-requisitos
 
 - Node.js 20 ou superior e npm.
@@ -54,6 +56,8 @@ No navegador e no servidor de desenvolvimento, o banco padrão é `data/daimon.s
 No `app:dev` Tauri, o banco e `.env` continuam em `data/` e na raiz do repositório, como no servidor de desenvolvimento atual. No app empacotado, o Rust resolve a pasta de dados do usuário com `app_data_dir` do Tauri. É possível definir um caminho absoluto alternativo pela variável de processo `DAIMON_DESKTOP_DATA_DIR`. O processo local usa o caminho selecionado para `daimon.sqlite3` e procura `.env` no mesmo diretório. O app não inclui nem cria o arquivo `.env`. Nenhum recurso de dados é listado no bundle. O diretório não é criptografado, então proteja o dispositivo e o volume que o contém.
 
 O cliente React não recebe chaves. Elas são lidas exclusivamente pelo processo Python local. Se forem configuradas, objetivos e triagens podem ser enviados ao serviço de provedor correspondente. Avalie a política de privacidade antes de enviar conteúdo sensível.
+
+Na imagem Linux proposta, o setup pergunta separadamente “API do System One” e “API do System Two” com entrada oculta. Valores vazios mantêm o modo simulado e não iniciam teste de rede. Chaves e SQLite ficam em `/home/daimon/.local/share/com.daimon.os`, montado de `DAIMON_DATA`, fora do sistema live. A interface do assistente usa Tauri/Cage, e Chromium não é aberto na inicialização. Detalhes, limitações, comandos e layout de partição ainda não autorizado estão em [`os/README.md`](os/README.md).
 
 ## Skills e ferramentas
 

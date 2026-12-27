@@ -1,0 +1,63 @@
+#!/bin/sh
+set -eu
+
+if ! id daimon >/dev/null 2>&1; then
+  useradd --create-home --uid 1000 --shell /bin/bash daimon
+fi
+passwd --lock daimon >/dev/null 2>&1 || true
+for group in audio video render netdev; do
+  if getent group "$group" >/dev/null 2>&1; then
+    usermod --append --groups "$group" daimon
+  fi
+done
+
+data_dir=/home/daimon/.local/share/com.daimon.os
+install -d -o daimon -g daimon -m 0700 "$data_dir"
+if ! grep -q '[[:space:]]/home/daimon/.local/share/com.daimon.os[[:space:]]' /etc/fstab; then
+  printf '%s\n' 'LABEL=DAIMON_DATA /home/daimon/.local/share/com.daimon.os ext4 nofail,x-systemd.device-timeout=10s 0 2' >> /etc/fstab
+fi
+
+install -d -m 0755 /etc/systemd/system/getty@tty1.service.d
+cat > /etc/systemd/system/getty@tty1.service.d/daimon-autologin.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin daimon --noclear %I $TERM
+Type=idle
+EOF
+
+install -d -m 0755 /etc/profile.d
+cat > /etc/profile.d/daimon-kiosk.sh <<'EOF'
+if [ "$(id -un 2>/dev/null)" = daimon ] && [ "$(tty 2>/dev/null)" = /dev/tty1 ]; then
+  exec /usr/local/bin/daimon-session
+fi
+EOF
+
+install -d -m 0755 /usr/local/libexec /usr/local/bin
+cat > /etc/systemd/system/daimon-data-permissions.service <<'EOF'
+[Unit]
+Description=Set ownership on the separate Daimon data volume
+After=local-fs.target
+Before=getty@tty1.service
+RequiresMountsFor=/home/daimon/.local/share/com.daimon.os
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'mountpoint -q /home/daimon/.local/share/com.daimon.os || exit 0; chown daimon:daimon /home/daimon/.local/share/com.daimon.os; chmod 0700 /home/daimon/.local/share/com.daimon.os'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl enable daimon-data-permissions.service
+
+cat > /etc/hostname <<'EOF'
+daimon-os
+EOF
+systemctl enable NetworkManager.service
+
+if [ -f /etc/apt/sources.list ]; then
+  : > /etc/apt/sources.list
+fi
+if [ -d /etc/apt/sources.list.d ]; then
+  find /etc/apt/sources.list.d -maxdepth 1 -type f \( -name '*.list' -o -name '*.sources' \) -delete
+fi
