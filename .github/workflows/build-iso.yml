@@ -1,0 +1,207 @@
+name: Build Daimon OS ISO
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-iso:
+    name: Build Debian Trixie live ISO
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+      options: --privileged
+    permissions:
+      contents: write
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cache/cargo-linux
+      RUSTUP_HOME: ${{ github.workspace }}/.cache/rustup-linux
+      npm_config_cache: ${{ github.workspace }}/.cache/npm
+
+    steps:
+      - name: Install Debian build prerequisites
+        run: |
+          set -Eeuo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            bash \
+            build-essential \
+            ca-certificates \
+            curl \
+            debootstrap \
+            e2fsprogs \
+            git \
+            libayatana-appindicator3-dev \
+            libgtk-3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            live-build \
+            mtools \
+            nodejs \
+            npm \
+            patchelf \
+            pkg-config \
+            python3 \
+            python3-pip \
+            rsync \
+            sudo \
+            squashfs-tools \
+            util-linux \
+            xorriso
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$CARGO_HOME" "$RUSTUP_HOME" "$GITHUB_WORKSPACE/.cache"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init \
+            -o "$RUNNER_TEMP/rustup-init"
+          chmod 0755 "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal \
+            --default-host x86_64-unknown-linux-gnu \
+            --default-toolchain 1.100.1
+          "$CARGO_HOME/bin/rustup" target add x86_64-unknown-linux-gnu
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Verify toolchain and prepare ext4 build root
+        run: |
+          set -Eeuo pipefail
+          node_major="$(node -p 'Number(process.versions.node.split(".")[0])')"
+          if (( node_major < 20 )); then
+            echo "Node.js 20+ is required, found $(node --version)." >&2
+            exit 1
+          fi
+          python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+          test "$(rustc --version | awk '{print $2}')" = "1.100.1"
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "x86_64-unknown-linux-gnu"
+          test "$(rustup show active-toolchain | awk '{print $1}')" = "1.100.1-x86_64-unknown-linux-gnu"
+
+          # The build script checks the filesystem used by /var/tmp. Bind the
+          # runner workspace there so that the path resolves to the runner's ext4.
+          mkdir -p "$GITHUB_WORKSPACE/.tmp/daimon-os-build" /var/tmp/daimon-os-build
+          mount --bind "$GITHUB_WORKSPACE/.tmp/daimon-os-build" /var/tmp/daimon-os-build
+          filesystem_type="$(stat -f -c %T /var/tmp/daimon-os-build)"
+          case "$filesystem_type" in
+            ext2/ext3|ext4) ;;
+            *) echo "The live-build root must be ext4, found $filesystem_type." >&2; exit 1 ;;
+          esac
+
+      - name: Build ISO without Chromium
+        working-directory: ${{ github.workspace }}
+        env:
+          DAIMON_INCLUDE_CHROMIUM: "0"
+          PIP_BREAK_SYSTEM_PACKAGES: "1"
+        run: |
+          set -Eeuo pipefail
+          DAIMON_LINUX_BUILD_ROOT=/var/tmp/daimon-os-build bash os/scripts/build-image.sh
+
+      - name: Create draft release and upload ISO files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          iso_file="$GITHUB_WORKSPACE/os/output/daimon-os-trixie-amd64.iso"
+          test -s "$iso_file"
+
+          output_dir="$(dirname "$iso_file")"
+          iso_name="$(basename "$iso_file")"
+          sha_file="$iso_file.sha256"
+          size_file="$iso_file.size.txt"
+          iso_size="$(stat -c %s "$iso_file")"
+          iso_sha="$(sha256sum "$iso_file" | awk '{print $1}')"
+          printf '%s  %s\n' "$iso_sha" "$iso_name" > "$sha_file"
+
+          assets=("$sha_file")
+          if (( iso_size > 2147483648 )); then
+            part_prefix="$output_dir/$iso_name.part-"
+            split --bytes=1900M --numeric-suffixes=0 --suffix-length=3 \
+              "$iso_file" "$part_prefix"
+            shopt -s nullglob
+            parts=("${part_prefix}"*)
+            if (( ${#parts[@]} == 0 )); then
+              echo "ISO splitting produced no parts." >&2
+              exit 1
+            fi
+            for part in "${parts[@]}"; do
+              part_size="$(stat -c %s "$part")"
+              if (( part_size > 2147483648 )); then
+                echo "Release part exceeds GitHub's 2 GiB asset limit: $part" >&2
+                exit 1
+              fi
+              assets+=("$part")
+            done
+            printf 'ISO size in bytes: %s\nSHA-256 of the complete ISO: %s\nReassemble with: cat %s.part-* > %s\nVerify with: sha256sum -c %s\n' \
+              "$iso_size" "$iso_sha" "$iso_name" "$iso_name" "$(basename "$sha_file")" \
+              > "$size_file"
+          else
+            assets=("$iso_file" "$sha_file")
+            printf 'ISO size in bytes: %s\nSHA-256: %s\nVerify with: sha256sum -c %s\n' \
+              "$iso_size" "$iso_sha" "$(basename "$sha_file")" > "$size_file"
+          fi
+          assets+=("$size_file")
+
+          release_id=""
+          cleanup_failed_draft() {
+            status="$?"
+            trap - EXIT
+            if [[ "$status" -ne 0 && -n "$release_id" ]]; then
+              curl --silent --show-error --fail \
+                -X DELETE \
+                -H "Accept: application/vnd.github+json" \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H 'X-GitHub-Api-Version: 2022-11-28' \
+                "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id" \
+                >/dev/null || true
+            fi
+            exit "$status"
+          }
+          trap cleanup_failed_draft EXIT
+
+          release_payload="$(python3 - <<'PY'
+          import json
+          import os
+
+          run_id = os.environ["GITHUB_RUN_ID"]
+          attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+          print(json.dumps({
+              "tag_name": f"daimon-os-iso-run-{run_id}-{attempt}",
+              "target_commitish": os.environ["GITHUB_SHA"],
+              "name": f"Daimon OS ISO build {run_id}.{attempt}",
+              "body": "Manual Debian Trixie live ISO build. This release remains a draft for review.",
+              "draft": True,
+              "prerelease": False,
+              "generate_release_notes": False,
+          }))
+          PY
+          )"
+          release_response="$(curl --silent --show-error --fail \
+            -X POST \
+            -H 'Accept: application/vnd.github+json' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            -H 'Content-Type: application/json' \
+            --data "$release_payload" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases")"
+          release_id="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<< "$release_response")"
+          upload_url="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["upload_url"].split("{", 1)[0])' <<< "$release_response")"
+          draft="$(python3 -c 'import json,sys; print(str(json.load(sys.stdin)["draft"]).lower())' <<< "$release_response")"
+          test "$draft" = "true"
+
+          for asset in "${assets[@]}"; do
+            asset_name="$(basename "$asset")"
+            encoded_name="$(python3 -c 'from urllib.parse import quote; import sys; print(quote(sys.argv[1], safe=""))' "$asset_name")"
+            echo "Uploading draft release asset $asset_name ($(stat -c %s "$asset") bytes)."
+            curl --silent --show-error --fail \
+              --retry 2 --retry-connrefused \
+              -X POST \
+              -H 'Accept: application/vnd.github+json' \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H 'X-GitHub-Api-Version: 2022-11-28' \
+              -H 'Content-Type: application/octet-stream' \
+              --data-binary "@$asset" \
+              --output /dev/null \
+              "$upload_url?name=$encoded_name"
+          done
