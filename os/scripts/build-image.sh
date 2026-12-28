@@ -117,7 +117,7 @@ chmod 0755 "$LIVE_DIR/config/includes.chroot/usr/local/libexec/daimon-first-boot
   "$LIVE_DIR/config/includes.chroot/usr/local/libexec/daimon-kiosk"
 
 cd -- "$LIVE_DIR"
-sudo lb config \
+sudo DEBIAN_FRONTEND=noninteractive lb config \
   --mode debian \
   --system live \
   --distribution trixie \
@@ -131,9 +131,10 @@ sudo lb config \
   --chroot-filesystem squashfs \
   --debian-installer false \
   --bootappend-live 'boot=live components username=daimon hostname=daimon-os quiet splash' \
+  --debconf-frontend noninteractive \
   --apt-recommends false \
   --apt-source-archives false \
-  --apt-options '-o Acquire::Check-Valid-Until=false' \
+  --apt-options '--yes -o Acquire::Check-Valid-Until=false' \
   --checksums sha256 \
   --mirror-bootstrap "$DEBIAN_MIRROR" \
   --mirror-chroot "$DEBIAN_MIRROR" \
@@ -143,7 +144,7 @@ sudo lb config \
   --iso-application 'Daimon OS' \
   --iso-publisher 'Daimon OS' \
   --iso-volume 'DAIMON_OS_01'
-sudo lb build
+sudo DEBIAN_FRONTEND=noninteractive lb build
 
 image_file="$LIVE_DIR/live-image-amd64.hybrid.iso"
 [[ -f "$image_file" ]] || fail "O ISO híbrido não foi encontrado: $image_file"
