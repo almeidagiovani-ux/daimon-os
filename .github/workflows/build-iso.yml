@@ -100,6 +100,7 @@ jobs:
           DAIMON_LINUX_BUILD_ROOT=/var/tmp/daimon-os-build bash os/scripts/build-image.sh
 
       - name: Create draft release and upload ISO files
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
