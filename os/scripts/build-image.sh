@@ -100,7 +100,7 @@ python3 -m PyInstaller --clean --noconfirm --onefile --name "$BINARY_NAME" \
 
 cd -- "$SOURCE_DIR/apps/shell"
 "$SOURCE_DIR/node_modules/.bin/tauri" build --bundles deb
-mapfile -t deb_files < <(find "$SOURCE_DIR/apps/shell/src-tauri/target/release/bundle/deb" -maxdepth 1 -type f -name 'daimon-os_*_amd64.deb' -print)
+mapfile -t deb_files < <(find "$CARGO_TARGET_DIR/release/bundle/deb" -maxdepth 1 -type f -name 'Daimon OS_*_amd64.deb' -print)
 [[ "${#deb_files[@]}" == 1 ]] || fail "Era esperado um único .deb Daimon OS, encontrados ${#deb_files[@]} em bundle/deb."
 deb_file="${deb_files[0]}"
 
